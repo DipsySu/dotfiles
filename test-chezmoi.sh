@@ -167,6 +167,7 @@ bash "$source_dir/test-bootstrap.sh"
 bash "$source_dir/test-yazi.sh"
 bash "$source_dir/test-shell-functions.sh"
 bash "$source_dir/test-git-shell.sh"
+python3 "$source_dir/scripts/test-wake.py"
 bash "$source_dir/test-platforms.sh"
 bash "$source_dir/test-mise-compat.sh"
 

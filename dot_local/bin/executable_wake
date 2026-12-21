@@ -1,63 +1,192 @@
-#!/bin/zsh -f
-# 保活由当前用户的 launchd 计时。SSH 退出后继续，不接管其他 caffeinate。
-set -eu
-label="local.dipsy.air-wake"
-rundesk="${0:A:h}/rundesk"
-mode=${1:-start}
+#!/usr/bin/python3 -I
+"""Keep a Mac available over SSH without changing permanent energy settings."""
+import ctypes as ct
+import fcntl
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess as sp
+import sys
+import threading
+import time
 
-awake_pid() {
-  /bin/launchctl list "$label" 2>/dev/null |
-    /usr/bin/awk '$1 == "\"PID\"" { sub(/;$/, "", $3); print $3 }'
-}
+LABEL = "local.dipsy.air-wake"
+SECONDS = 7200
+ROOT = Path.home() / ".local/state/air-wake"
+ORIGINAL = ROOT / "brightness"
+READY = ROOT / "ready"
+SCRIPT = Path(__file__).resolve()
+LAUNCHCTL = "/bin/launchctl"
+CAFFEINATE = "/usr/bin/caffeinate"
 
-clear_timer() {
-  if /bin/launchctl list "$label" >/dev/null 2>&1; then
-    /bin/launchctl remove "$label"
-    for i in {1..25}; do
-      /bin/launchctl list "$label" >/dev/null 2>&1 || return 0
-      /bin/sleep 0.1
-    done
-    print -u2 '旧的保活任务还未退出，请稍后重试。'
-    return 1
-  fi
-}
 
-if (( $# > 1 )) || [[ "$mode" != (start|on|off|stop|status) ]]; then
-  print -u2 '用法：wake [on|off|status|stop]'
-  exit 2
-fi
+class Backlight:
+    """Use only an online built-in display. Never dim an external monitor."""
+    def __init__(self):
+        cg = ct.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        self.ds = ct.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
+        ids, count = (ct.c_uint32 * 32)(), ct.c_uint32()
+        if cg.CGGetOnlineDisplayList(len(ids), ids, ct.byref(count)):
+            raise RuntimeError("无法枚举显示器")
+        self.display = next((d for d in ids[:count.value] if cg.CGDisplayIsBuiltin(d)), None)
+        if self.display is None:
+            raise RuntimeError("没有在线的内置显示器")
+        self.ds.DisplayServicesGetBrightness.argtypes = [ct.c_uint32, ct.POINTER(ct.c_float)]
+        self.ds.DisplayServicesSetBrightness.argtypes = [ct.c_uint32, ct.c_float]
 
-case "$mode" in
-  status)
-    pid=$(awake_pid)
-    if [[ -n "$pid" ]]; then
-      print "wake 保活中，已运行 $(/bin/ps -p "$pid" -o etime= | /usr/bin/xargs)（总计 2 小时）。"
-    else
-      print '当前没有 wake 保活任务。'
-    fi
-    exec "$rundesk" status
-    ;;
-  stop)
-    clear_timer
-    print 'wake 保活已停止，RustDesk 和其他保活进程不受影响。'
-    exit 0
-    ;;
-esac
+    def read(self):
+        value = ct.c_float()
+        if self.ds.DisplayServicesGetBrightness(self.display, ct.byref(value)) or not 0 <= value.value <= 1:
+            raise RuntimeError("无法读取内屏亮度")
+        return value.value
 
-clear_timer
-/bin/launchctl submit -l "$label" -- /usr/bin/caffeinate -i -s -m -t 7200
-for i in {1..30}; do
-  pid=$(awake_pid)
-  if [[ -n "$pid" ]] && /usr/bin/pmset -g assertions |
-    /usr/bin/grep -F "pid $pid(caffeinate)" | /usr/bin/grep -q PreventUserIdleSystemSleep; then
-    print 'Air 已开始保活 2 小时，断开 SSH 后仍然有效。'
-    case "$mode" in
-      on)  /usr/bin/caffeinate -u -t 2 ;;
-      off) /usr/bin/pmset displaysleepnow ;;
-    esac
-    exec "$rundesk"
-  fi
-  /bin/sleep 0.1
-done
-print -u2 '未能确认系统保活，请检查 pmset -g assertions。'
-exit 1
+    def set(self, value):
+        if not 0 <= value <= 1 or self.ds.DisplayServicesSetBrightness(self.display, value):
+            raise RuntimeError("无法设置内屏亮度")
+        for _ in range(12):
+            time.sleep(0.1)
+            if abs(self.read() - value) <= 0.01:
+                return
+        raise RuntimeError("内屏亮度回读不符")
+
+
+def save(path, value):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(str(value), encoding="utf-8")
+    temp.replace(path)
+
+
+def restore():
+    if ORIGINAL.exists():
+        Backlight().set(float(ORIGINAL.read_text()))
+        ORIGINAL.unlink()
+
+
+def keep(mode, deadline):
+    # launchd owns this process after SSH exits. Exit normally even on setup
+    # failure so that launchctl submit will not restart a failed dimming loop.
+    done = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: done.set())
+    signal.signal(signal.SIGINT, lambda *_: done.set())
+    seconds = int(deadline - time.time())
+    if seconds <= 0:
+        return
+    args = [CAFFEINATE, "-i", "-s", "-m", "-t", str(seconds)]
+    if mode != "off":
+        args.insert(1, "-d")
+    with sp.Popen(args) as power:
+        try:
+            for _ in range(25):
+                assertions = sp.check_output(["/usr/bin/pmset", "-g", "assertions"], text=True)
+                if re.search(rf"pid {power.pid}\(caffeinate\).*PreventUserIdleSystemSleep", assertions):
+                    break
+                if done.wait(0.1):
+                    return
+            else:
+                raise RuntimeError("未能确认系统保活")
+            if mode == "off":
+                sp.run(["/usr/bin/pmset", "displaysleepnow"], check=True)
+            else:
+                sp.run([CAFFEINATE, "-u", "-t", "1"], check=True)
+            message = {"start": "内屏已调至最低亮度", "on": "亮屏，保留正常亮度", "off": "已请求熄屏"}[mode]
+            if mode == "start":
+                try:
+                    screen = Backlight()
+                    save(ORIGINAL, screen.read())
+                    screen.set(0.0)
+                except (OSError, AttributeError, RuntimeError) as exc:
+                    restore()
+                    message = f"仅亮屏，未调暗内屏（{exc}）"
+            save(READY, message)
+            while not done.wait(max(0, min(4, deadline - time.time()))):
+                if time.time() >= deadline or power.poll() is not None:
+                    break
+                # Locked Macs can blank after ~10 s despite a display assertion.
+                if mode != "off":
+                    sp.run([CAFFEINATE, "-u", "-t", "1"], check=True)
+        finally:
+            if power.poll() is None:
+                power.terminate()
+            restore()
+
+
+def job():
+    result = sp.run([LAUNCHCTL, "list", LABEL], capture_output=True, text=True)
+    match = re.search(r'"PID" = (\d+);', result.stdout)
+    return result.returncode == 0, int(match[1]) if match else None
+
+
+def clear():
+    present, pid = job()
+    if present:
+        sp.run([LAUNCHCTL, "remove", LABEL], check=True)
+        for _ in range(60):
+            if pid:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pid = None
+            if not pid and not job()[0]:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("旧的 wake 任务尚未退出，请稍后重试")
+    # Also recover after an interrupted worker, before recording a new level.
+    restore()
+    READY.unlink(missing_ok=True)
+
+
+def main(mode):
+    if mode == "status":
+        _, pid = job()
+        if pid:
+            elapsed = sp.check_output(["/bin/ps", "-p", str(pid), "-o", "etime="], text=True).strip()
+            detail = READY.read_text() if READY.exists() else "系统保活"
+            print(f"wake 已运行 {elapsed}，共 2 小时。{detail}", flush=True)
+        else:
+            print("当前没有 wake 保活任务。", flush=True)
+            if ORIGINAL.exists():
+                print("上次的内屏亮度尚未恢复，请执行 wake stop 重试。", file=sys.stderr)
+        return sp.call([SCRIPT.with_name("rundesk"), "status"])
+
+    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (ROOT / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if mode != "stop":
+            # Do not darken the local screen if remote access failed to start.
+            sp.run([SCRIPT.with_name("rundesk")], check=True)
+        clear()
+        if mode == "stop":
+            print("wake 已停止，RustDesk 和其他保活任务不受影响。")
+            return 0
+        sp.run([LAUNCHCTL, "submit", "-l", LABEL, "--", "/usr/bin/python3", "-I",
+                SCRIPT, "_keep", mode, str(time.time() + SECONDS)], check=True)
+        for _ in range(100):
+            if READY.exists():
+                message = READY.read_text()
+                if message.startswith("错误") or not job()[1]:
+                    break
+                print(f"Air 已保活 2 小时，断开 SSH 后继续。{message}")
+                return 0
+            time.sleep(0.1)
+        error = READY.read_text() if READY.exists() else "wake 启动超时"
+        clear()
+        raise RuntimeError(error)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) == 4 and sys.argv[1] == "_keep":
+        try:
+            keep(sys.argv[2], float(sys.argv[3]))
+        except Exception as exc:
+            save(READY, f"错误：{exc}")
+        sys.exit(0)
+    action = sys.argv[1] if len(sys.argv) > 1 else "start"
+    if len(sys.argv) > 2 or action not in ("start", "on", "off", "stop", "status"):
+        sys.exit("用法：wake [on|off|status|stop]")
+    try:
+        sys.exit(main(action))
+    except (OSError, ValueError, RuntimeError, sp.SubprocessError) as exc:
+        sys.exit(f"wake 失败：{exc}")

@@ -41,7 +41,11 @@ for platform in mac-arm mac-intel linux wsl; do
                 --override-data "$override" --persistent-state "$tmpdir/state-$platform.boltdb" \
                 --exclude scripts apply --parent-dirs "$target"
             [ -x "$target" ]
-            zsh -n "$target"
+            if [ "$command" = wake ]; then
+                python3 -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$target"
+            else
+                zsh -n "$target"
+            fi
         done
     else
         if printf '%s\n' "$managed" | grep -Fqx "$test_home/.local/bin/wake"; then

@@ -136,16 +136,20 @@ macOS 交互式 SSH 登录后可运行 `unlock`，按系统提示输入密码，
 在 Mac 上应用 dotfiles 后，`wake` 和 `rundesk` 位于 `~/.local/bin`。从 WSL 或其他 SSH 客户端执行下面的命令，把 `user@mac` 换成 Mac 的登录名和可访问的主机名。
 
 ```sh
-ssh user@mac wake          # 保活 2 小时，启动并检查 RustDesk，保持屏幕当前状态
-ssh user@mac wake on       # 同时点亮屏幕
-ssh user@mac wake off      # 同时让屏幕休眠
+ssh user@mac wake          # 检查 RustDesk，保持屏幕活跃 2 小时，内屏亮度调至最低
+ssh user@mac wake on       # 保持屏幕活跃 2 小时，不调暗内屏
+ssh user@mac wake off      # 保持系统运行 2 小时，立即请求熄屏
 ssh user@mac wake status   # 查看保活和 RustDesk 状态
-ssh user@mac wake stop     # 只停止 wake 创建的保活任务
+ssh user@mac wake stop     # 停止 wake 任务并恢复原亮度，保留 RustDesk 连接
 ssh user@mac rundesk       # 单独启动并检查 RustDesk
 ssh user@mac rundesk status
 ```
 
-Mac 需要能响应 SSH，用户已登录图形桌面，并在 RustDesk 中启用直接 IP 访问。SSH 断开后保活继续生效，再次执行 `wake` 会重新计时。Mac 完全休眠且网络不可达时，需要先通过其他方式唤醒。
+Mac 需要能响应 SSH，用户已登录图形桌面，并在 RustDesk 中启用直接 IP 访问。三种启动方式都会先启动并检查 RustDesk。SSH 断开后保活继续生效，重复执行会重新计时。Mac 完全休眠且网络不可达时，需要先通过其他方式唤醒。
+
+默认的 `wake` 仅调节内置屏幕。它先保存原亮度，再把亮度设为 0，屏幕可能看起来全黑。到期、执行 `wake stop` 或切换到 `on` / `off` 时自动恢复。若任务异常中断，可重新执行 `wake stop` 读取本机保留的记录并恢复。外接显示器的亮度不变。亮度调低不等同于锁屏，自动亮度和手动调节仍可能改变亮度。
+
+脚本使用 macOS 的 `/usr/bin/python3`（需 Xcode 或命令行工具）、`caffeinate` 和系统私有的 DisplayServices 接口。系统不支持调光或无法读取原亮度时，脚本会提示并保留正常亮度。锁屏状态下 macOS 仍可能短暂熄屏，亮屏模式每隔约 5 秒重新请求显示活动。
 
 `rundesk` 检查 RustDesk 是否在所有接口监听配置的端口（默认 `21118`），并从 Mac 本机测试 TCP。远端能否连接还取决于网络、权限和 RustDesk 的访问设置。脚本不会更改这些设置。Linux 和 WSL 端无需安装这两个命令。
 
