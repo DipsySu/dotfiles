@@ -1,6 +1,11 @@
 # Keep zshenv tiny: it is sourced by every zsh invocation, including scripts.
 [[ -r "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
+# huashu-motion: user-local Chrome (no sudo). Preview, stills, sound, and render.
+# Exported only on machines where this Chrome exists.
+[[ -x "$HOME/.local/opt/chrome-deb/opt/google/chrome/chrome" ]] && \
+    export OM_CHROME="$HOME/.local/opt/chrome-deb/opt/google/chrome/chrome"
+
 # Non-interactive SSH commands do not load .zshrc, so keep their tool lookup
 # self-contained and limited to shell builtins.  Interactive path setup remains
 # in the existing .zshrc hooks.

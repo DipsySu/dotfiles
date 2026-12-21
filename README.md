@@ -121,6 +121,7 @@ WSL 启动默认不设置代理。需要时手动执行 `proxy_on` / `proxy_off`
 | Codex | `codexp` | `codexpr` | 当前目录最近一次交互会话，使用 `resume --last` |
 | Claude Code | `clp` | `clpr` | 使用 `-r` 选择历史会话 |
 | Antigravity | `agyp` | `agypr` | 使用 `--continue` 继续最近一次会话 |
+| Grok | `grokp` | `grokpr` | 使用 `-r`，省略会话 ID 时继续最近一次会话 |
 
 别名由 `~/.zsh/ai-tools.zsh` 定义。应用 dotfiles 后，新终端会自动加载。已有终端执行 `source ~/.zsh/ai-tools.zsh` 即可使用。运行 `myhelp codex` 查看速查，运行 `aiup` 更新工具本身。
 

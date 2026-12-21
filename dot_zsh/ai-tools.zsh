@@ -29,3 +29,8 @@ alias codexpr='codex resume --last --dangerously-bypass-approvals-and-sandbox'
 # Antigravity CLI 常用别名：免逐项确认启动，或继续最近一次会话。
 alias agyp='agy --dangerously-skip-permissions'
 alias agypr='agy --dangerously-skip-permissions --continue'
+
+# Grok CLI 常用别名：免确认启动，或恢复会话（-r 省略会话 ID 时续最近一次）。
+# 两者都经过 grok()，保留本地代理逻辑。
+alias grokp='grok --permission-mode bypassPermissions'
+alias grokpr='grok --permission-mode bypassPermissions -r'
