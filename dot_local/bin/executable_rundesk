@@ -1,0 +1,55 @@
+#!/bin/zsh -f
+# 在本机启动 RustDesk，并确认直连端口已经可用。
+set -u
+APP=/Applications/RustDesk.app
+PORT=21118
+MODE=${1:-start}
+config="$HOME/Library/Preferences/com.carriez.RustDesk/RustDesk2.toml"
+if [[ -r "$config" ]]; then
+  configured=$(/usr/bin/awk -F "['\"]" '/^direct-access-port[[:space:]]*=/ { print $2; exit }' "$config")
+  [[ "$configured" == <1-65535> ]] && PORT=$configured
+fi
+
+ready() {
+  /usr/sbin/lsof -nP -a -c '/^RustDesk$/' -iTCP:"$PORT" -sTCP:LISTEN -Fn 2>/dev/null |
+    /usr/bin/grep -Fxq "n*:$PORT" &&
+    /usr/bin/nc -G 2 -z 127.0.0.1 "$PORT" >/dev/null 2>&1
+}
+
+if (( $# > 1 )) || [[ "$MODE" != start && "$MODE" != status ]]; then
+  print -u2 '用法：rundesk [start|status]'
+  exit 2
+fi
+
+if ready; then
+  print "RustDesk 已监听 *:$PORT，本机 TCP 测试通过。"
+  exit 0
+fi
+
+if [[ "$MODE" == status ]]; then
+  print -u2 "RustDesk 未就绪：进程或端口 $PORT 的本机 TCP 验证未通过。"
+  exit 1
+fi
+
+if [[ ! -d "$APP" ]]; then
+  print -u2 "启动失败：未找到 $APP。"
+  exit 1
+fi
+
+print '正在后台启动 RustDesk…'
+/usr/bin/open -g -a "$APP" || {
+  print -u2 '无法打开 RustDesk，请确认 Air 已登录图形桌面。'
+  exit 1
+}
+
+deadline=$((SECONDS + 20))
+while (( SECONDS < deadline )); do
+  if ready; then
+    print "RustDesk 已监听 *:$PORT，本机 TCP 测试通过。"
+    exit 0
+  fi
+  /bin/sleep 1
+done
+
+print -u2 "RustDesk 直连端口 $PORT 未就绪，请检查是否启用了直接 IP 访问。"
+exit 1

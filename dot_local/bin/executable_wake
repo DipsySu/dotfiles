@@ -1,0 +1,63 @@
+#!/bin/zsh -f
+# 保活由当前用户的 launchd 计时。SSH 退出后继续，不接管其他 caffeinate。
+set -eu
+label="local.dipsy.air-wake"
+rundesk="${0:A:h}/rundesk"
+mode=${1:-start}
+
+awake_pid() {
+  /bin/launchctl list "$label" 2>/dev/null |
+    /usr/bin/awk '$1 == "\"PID\"" { sub(/;$/, "", $3); print $3 }'
+}
+
+clear_timer() {
+  if /bin/launchctl list "$label" >/dev/null 2>&1; then
+    /bin/launchctl remove "$label"
+    for i in {1..25}; do
+      /bin/launchctl list "$label" >/dev/null 2>&1 || return 0
+      /bin/sleep 0.1
+    done
+    print -u2 '旧的保活任务还未退出，请稍后重试。'
+    return 1
+  fi
+}
+
+if (( $# > 1 )) || [[ "$mode" != (start|on|off|stop|status) ]]; then
+  print -u2 '用法：wake [on|off|status|stop]'
+  exit 2
+fi
+
+case "$mode" in
+  status)
+    pid=$(awake_pid)
+    if [[ -n "$pid" ]]; then
+      print "wake 保活中，已运行 $(/bin/ps -p "$pid" -o etime= | /usr/bin/xargs)（总计 2 小时）。"
+    else
+      print '当前没有 wake 保活任务。'
+    fi
+    exec "$rundesk" status
+    ;;
+  stop)
+    clear_timer
+    print 'wake 保活已停止，RustDesk 和其他保活进程不受影响。'
+    exit 0
+    ;;
+esac
+
+clear_timer
+/bin/launchctl submit -l "$label" -- /usr/bin/caffeinate -i -s -m -t 7200
+for i in {1..30}; do
+  pid=$(awake_pid)
+  if [[ -n "$pid" ]] && /usr/bin/pmset -g assertions |
+    /usr/bin/grep -F "pid $pid(caffeinate)" | /usr/bin/grep -q PreventUserIdleSystemSleep; then
+    print 'Air 已开始保活 2 小时，断开 SSH 后仍然有效。'
+    case "$mode" in
+      on)  /usr/bin/caffeinate -u -t 2 ;;
+      off) /usr/bin/pmset displaysleepnow ;;
+    esac
+    exec "$rundesk"
+  fi
+  /bin/sleep 0.1
+done
+print -u2 '未能确认系统保活，请检查 pmset -g assertions。'
+exit 1

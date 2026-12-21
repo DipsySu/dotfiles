@@ -7,6 +7,7 @@ test-ai-clis.sh
 test-bootstrap.sh
 test-git-shell.sh
 test-shell-functions.sh
+test-ssh-path.sh
 test-yazi.sh
 test-platforms.sh
 test-mise-compat.sh
@@ -16,4 +17,8 @@ code run_once_after_cleanup-dock.sh.tmpl
 code run_once_after_cleanup-dock.sh
 {{- if and (hasKey . "enable_android") (not .enable_android) }}
 .zsh/android.zsh
+{{- end }}
+{{- if ne .chezmoi.os "darwin" }}
+.local/bin/wake
+.local/bin/rundesk
 {{- end }}

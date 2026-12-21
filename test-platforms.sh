@@ -29,6 +29,28 @@ for platform in mac-arm mac-intel linux wsl; do
     actual=$(chezmoi --source "$source_dir" --config "$tmpdir/config.yaml" --override-data "$override" \
         execute-template '{{ .chezmoi.os }}/{{ .chezmoi.arch }}/{{ .chezmoi.kernel.osrelease }}')
     [ "$actual" = "$os/$arch/$kernel" ]
+    test_home="$tmpdir/home-$platform"
+    mkdir -p "$test_home"
+    managed=$(chezmoi --source "$source_dir" --config "$tmpdir/config.yaml" --destination "$test_home" \
+        --override-data "$override" managed --path-style=absolute)
+    if [ "$os" = darwin ]; then
+        for command in wake rundesk; do
+            target="$test_home/.local/bin/$command"
+            printf '%s\n' "$managed" | grep -Fx "$target"
+            chezmoi --source "$source_dir" --config "$tmpdir/config.yaml" --destination "$test_home" \
+                --override-data "$override" --persistent-state "$tmpdir/state-$platform.boltdb" \
+                --exclude scripts apply --parent-dirs "$target"
+            [ -x "$target" ]
+            zsh -n "$target"
+        done
+    else
+        if printf '%s\n' "$managed" | grep -Fqx "$test_home/.local/bin/wake"; then
+            exit 1
+        fi
+        if printf '%s\n' "$managed" | grep -Fqx "$test_home/.local/bin/rundesk"; then
+            exit 1
+        fi
+    fi
     for f in dot_zshrc.tmpl dot_zsh_functions.tmpl dot_zsh_aliases.tmpl "$source_dir"/dot_zsh/*.tmpl; do
         f=${f#"$source_dir/"}
         render "$f" > "$tmpdir/rendered.zsh"

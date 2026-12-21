@@ -119,6 +119,24 @@ macOS 交互式 SSH 登录后可运行 `unlock`，按系统提示输入密码，
 
 同一 SSH 会话中，`agyp` 会以 `--dangerously-skip-permissions` 免逐项确认启动；`agypr` 在此基础上加上 `--continue`，继续最近一次会话。
 
+### 从 WSL 让 Mac 保持唤醒并启动 RustDesk
+
+在 Mac 上应用 dotfiles 后，`wake` 和 `rundesk` 位于 `~/.local/bin`。从 WSL 或其他 SSH 客户端执行下面的命令，把 `user@mac` 换成 Mac 的登录名和可访问的主机名。
+
+```sh
+ssh user@mac wake          # 保活 2 小时，启动并检查 RustDesk，保持屏幕当前状态
+ssh user@mac wake on       # 同时点亮屏幕
+ssh user@mac wake off      # 同时让屏幕休眠
+ssh user@mac wake status   # 查看保活和 RustDesk 状态
+ssh user@mac wake stop     # 只停止 wake 创建的保活任务
+ssh user@mac rundesk       # 单独启动并检查 RustDesk
+ssh user@mac rundesk status
+```
+
+Mac 需要能响应 SSH，用户已登录图形桌面，并在 RustDesk 中启用直接 IP 访问。SSH 断开后保活继续生效，再次执行 `wake` 会重新计时。Mac 完全休眠且网络不可达时，需要先通过其他方式唤醒。
+
+`rundesk` 检查 RustDesk 是否在所有接口监听配置的端口（默认 `21118`），并从 Mac 本机测试 TCP。远端能否连接还取决于网络、权限和 RustDesk 的访问设置。脚本不会更改这些设置。Linux 和 WSL 端无需安装这两个命令。
+
 ## 数据保护与空间检查
 
 `mac_clean` 和 `dprune` 都只显示空间使用情况，不删除缓存、容器、卷或快照。清理前应核对具体目录、软链接和引用关系，再决定要删除什么。
