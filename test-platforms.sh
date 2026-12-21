@@ -34,7 +34,7 @@ for platform in mac-arm mac-intel linux wsl; do
     managed=$(chezmoi --source "$source_dir" --config "$tmpdir/config.yaml" --destination "$test_home" \
         --override-data "$override" managed --path-style=absolute)
     if [ "$os" = darwin ]; then
-        for command in wake rundesk; do
+        for command in wake rundesk stop; do
             target="$test_home/.local/bin/$command"
             printf '%s\n' "$managed" | grep -Fx "$target"
             chezmoi --source "$source_dir" --config "$tmpdir/config.yaml" --destination "$test_home" \
@@ -43,17 +43,19 @@ for platform in mac-arm mac-intel linux wsl; do
             [ -x "$target" ]
             if [ "$command" = wake ]; then
                 python3 -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$target"
+            elif [ "$command" = stop ]; then
+                [ -L "$target" ]
+                [ "$(readlink "$target")" = wake ]
             else
                 zsh -n "$target"
             fi
         done
     else
-        if printf '%s\n' "$managed" | grep -Fqx "$test_home/.local/bin/wake"; then
-            exit 1
-        fi
-        if printf '%s\n' "$managed" | grep -Fqx "$test_home/.local/bin/rundesk"; then
-            exit 1
-        fi
+        for command in wake rundesk stop; do
+            if printf '%s\n' "$managed" | grep -Fqx "$test_home/.local/bin/$command"; then
+                exit 1
+            fi
+        done
     fi
     for f in dot_zshrc.tmpl dot_zsh_functions.tmpl dot_zsh_aliases.tmpl "$source_dir"/dot_zsh/*.tmpl; do
         f=${f#"$source_dir/"}

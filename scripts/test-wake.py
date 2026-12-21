@@ -36,39 +36,39 @@ with tempfile.TemporaryDirectory() as tmp:
 
     screen.set.side_effect = set_brightness
 
-    def expire(mode):
+    def expire():
         wake.time.time.side_effect = [0, 1, 6]
-        wake.keep(mode, 6)
+        wake.keep(6)
 
-    expire("start")
+    expire()
     assert changes == [0.0, 0.65] and not wake.ORIGINAL.exists()
     assert "-d" in wake.sp.Popen.call_args.args[0]
-
-    changes.clear()
-    expire("on")
-    expire("off")
-    assert not changes and "-d" not in wake.sp.Popen.call_args.args[0]
-    assert wake.sp.run.call_args.args[0] == ["/usr/bin/pmset", "displaysleepnow"]
+    assert wake.sp.run.call_args.args[0] == [wake.CAFFEINATE, "-u", "-t", "1"]
 
     # Simulate a worker killed before it could restore the original level.
+    changes.clear()
     wake.save(wake.ORIGINAL, 0.65)
+    wake.sp.run.reset_mock()
     with redirect_stdout(StringIO()):
         assert wake.main("stop") == 0
+        assert wake.main("stop") == 0
+    assert all(call.args[0] == [wake.LAUNCHCTL, "list", wake.LABEL]
+               for call in wake.sp.run.call_args_list)
     assert changes == [0.65] and not wake.ORIGINAL.exists()
 
     wake.Backlight.side_effect = RuntimeError("no built-in display")
-    expire("start")
+    expire()
     assert wake.READY.read_text().startswith("仅亮屏，未调暗内屏")
     assert not wake.ORIGINAL.exists()
 
     wake.Backlight.reset_mock()
     wake.sp.run.side_effect = subprocess.CalledProcessError(1, "rundesk")
     try:
-        wake.main("start")
+        wake.main("wake")
     except subprocess.CalledProcessError:
         pass
     else:
         raise AssertionError("wake ignored unavailable RustDesk")
     wake.Backlight.assert_not_called()
 
-print("PASS: wake brightness, recovery, modes and fallback")
+print("PASS: wake brightness, automatic recovery, idempotent stop and fallback")
