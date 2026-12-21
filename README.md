@@ -105,6 +105,18 @@ CODEX_INSTALLER_USE_RELEASES_OPENAI_COM = "0"
 
 WSL 启动默认不设置代理。需要时手动执行 `proxy_on` / `proxy_off`；可在 `.zshrc.local` 设置 `WSL_PROXY_PORT=7890` 后调用 `proxy_on`。Git 的独立代理也应写在私有 `.gitconfig.local`。
 
+### 交互式 zsh 快捷指令
+
+**`codexp` 和 `codexpr` 会同时关闭命令审批和沙盒。** 仅在已有外部隔离的环境中使用。直接运行 `codex` 仍使用原有权限设置。
+
+| 工具 | 免确认启动 | 恢复会话 | 恢复范围 |
+| --- | --- | --- | --- |
+| Codex | `codexp` | `codexpr` | 当前目录最近一次交互会话，使用 `resume --last` |
+| Claude Code | `clp` | `clpr` | 使用 `-r` 选择历史会话 |
+| Antigravity | `agyp` | `agypr` | 使用 `--continue` 继续最近一次会话 |
+
+别名由 `~/.zsh/ai-tools.zsh` 定义。应用 dotfiles 后，新终端会自动加载。已有终端执行 `source ~/.zsh/ai-tools.zsh` 即可使用。运行 `myhelp codex` 查看速查，运行 `aiup` 更新工具本身。
+
 ## SSH 与非交互命令
 
 使用 zsh 的远端账号可以直接执行 `ssh user@host 'codex --version'` 或 `ssh user@host 'go version'`。非交互 shell 从 `.zshenv` 设置 PATH：优先选择原生 CLI，保留继承的虚拟环境和项目工具路径，再加入 mise shims、已存在的 Homebrew 目录及系统目录。mise shims 遵循 `MISE_SHIMS_DIR`、`MISE_DATA_DIR` 和 `XDG_DATA_HOME` 的设置。

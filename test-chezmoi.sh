@@ -59,6 +59,16 @@ zsh -n "$tmpdir/help.zsh"
 zsh -n "$tmpdir/yazi.zsh"
 zsh -n "$tmpdir/ai-tools.zsh"
 zsh -n "$tmpdir/grok-proxy.zsh"
+zsh -efc '
+    source "$1"
+    source "$2"
+    [[ ${aliases[codexp]-} == "codex --dangerously-bypass-approvals-and-sandbox" ]]
+    [[ ${aliases[codexpr]-} == "codex resume --last --dangerously-bypass-approvals-and-sandbox" ]]
+    (( ! ${+aliases[codex]} ))
+    listing=$(myhelp codex)
+    grep -Eq "codexp([^[:alnum:]_]|$)" <<< "$listing"
+    grep -Eq "codexpr([^[:alnum:]_]|$)" <<< "$listing"
+' zsh "$tmpdir/ai-tools.zsh" "$tmpdir/help.zsh"
 bash -n "$tmpdir/ensure-ai-clis.sh"
 zsh -n "$tmpdir/jetbrains.zsh"
 sh -n "$tmpdir/commit-msg"
