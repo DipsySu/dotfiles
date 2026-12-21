@@ -46,6 +46,32 @@ must_not git_fixture config --file "$gitconfig" --get http.proxy >/dev/null
 must_not git_fixture config --file "$gitconfig" --get https.proxy >/dev/null
 must_not grep -Eq 'git[[:space:]]+clone|https://github.com/zdharma-continuum/zinit' "$zshrc"
 
+# Machine-local signing choices must survive rendering without entering the template.
+localgit="$render_home/.gitconfig.local"
+cat >"$localgit" <<'EOF'
+[user]
+    signingkey = fixture-key
+[gpg]
+    format = ssh
+[gpg "ssh"]
+    program = fixture-signer
+[commit]
+    gpgsign = true
+EOF
+[ "$(git_fixture config --global --includes --get user.signingkey)" = fixture-key ]
+[ "$(git_fixture config --global --includes --get gpg.format)" = ssh ]
+[ "$(git_fixture config --global --includes --get gpg.ssh.program)" = fixture-signer ]
+[ "$(git_fixture config --global --includes --bool commit.gpgsign)" = true ]
+HOME="$render_home" chezmoi --source "$source_dir" --destination "$render_home" --config "$config" \
+    --persistent-state "$tmpdir/git.boltdb" --exclude scripts apply "$render_home/.gitconfig"
+python3 - "$render_home/.gitconfig" <<'PYMODE'
+import os, stat, sys
+assert stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == 0o600
+PYMODE
+cmp "$gitconfig" "$render_home/.gitconfig"
+[ "$(git_fixture config --global --includes --bool commit.gpgsign)" = true ]
+rm "$localgit"
+
 # A global config without hooksPath must leave ordinary repository hooks alone,
 # including a linked worktree which shares its hooks directory.
 repo="$tmpdir/repo"

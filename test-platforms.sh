@@ -62,11 +62,17 @@ for platform in mac-arm mac-intel linux wsl; do
         render "$f" > "$tmpdir/rendered.zsh"
         zsh -n "$tmpdir/rendered.zsh"
     done
+    render dot_zsh_aliases.tmpl > "$tmpdir/aliases-$platform.zsh"
+    if [ "$os" = darwin ]; then
+        zsh -f -c 'source "$1"; [[ ${aliases[localip]} == "ipconfig getifaddr en0" ]]' _ "$tmpdir/aliases-$platform.zsh"
+    else
+        zsh -f -c 'source "$1"; [[ ${aliases[localip]} == "hostname -I | awk '\''{print \$1}'\''" ]]' _ "$tmpdir/aliases-$platform.zsh"
+    fi
     for f in "$source_dir"/run*.tmpl; do
         render "${f#"$source_dir/"}" > "$tmpdir/rendered.sh"
         bash -n "$tmpdir/rendered.sh"
     done
-    render dot_gitconfig.tmpl > "$tmpdir/gitconfig"
+    render private_dot_gitconfig.tmpl > "$tmpdir/gitconfig"
     git config --file "$tmpdir/gitconfig" --list >/dev/null
     ! git config --file "$tmpdir/gitconfig" --get core.hooksPath || exit 1
     ! git config --file "$tmpdir/gitconfig" --get http.proxy || exit 1
@@ -99,8 +105,69 @@ PY
     else
         ! grep -q '[^[:space:]]' "$tmpdir/wsl.zsh" || exit 1
     fi
+    render dot_zsh/help.zsh.tmpl > "$tmpdir/help.zsh"
+    ! grep -Eq 'sshnas|mountnas' "$tmpdir/help.zsh" || exit 1
+    if [ "$os" = darwin ]; then
+        grep -Fq 'macOS 系统诊断' "$tmpdir/help.zsh"
+        grep -Fq '局域网 IP (en0)' "$tmpdir/help.zsh"
+    else
+        ! grep -Fq 'macOS 系统诊断' "$tmpdir/help.zsh" || exit 1
+        grep -Fq '局域网 IP（首个地址）' "$tmpdir/help.zsh"
+    fi
     echo "PASS: $platform templates"
 done
+
+# Values in local.toml are user supplied.  Verify that spaces and apostrophes
+# remain one shell/Yazi argument, without contacting an SSH or NFS endpoint.
+export SPECIAL_NAS_SSH="ops@nas.example"
+export SPECIAL_NAS_NFS="nas:/Family Photos/O'Brien/\$2026"
+export SPECIAL_WIN_HOME="/mnt/c/Users/O'Brien Name"
+special_override=$(python3 - <<'PY'
+import json, os
+print(json.dumps({
+    "chezmoi": {"os": "linux", "arch": "amd64", "kernel": {"osrelease": "6.6-microsoft-standard-WSL2"}},
+    "home": {"nas_ssh": os.environ["SPECIAL_NAS_SSH"], "nas_nfs": os.environ["SPECIAL_NAS_NFS"]},
+    "wsl": {"win_home": os.environ["SPECIAL_WIN_HOME"]},
+}))
+PY
+)
+render_special() {
+    chezmoi --source "$source_dir" --config "$tmpdir/config.yaml" --override-data "$special_override" \
+        execute-template --file "$source_dir/$1"
+}
+render_special dot_zsh_aliases.tmpl > "$tmpdir/special-aliases.zsh"
+cat > "$tmpdir/check-aliases.zsh" <<'ZSH'
+set -e
+ssh() { [[ $# == 1 && "$1" == "$SPECIAL_NAS_SSH" ]]; }
+sudo() { [[ $# == 7 && "$1" == mount && "$6" == "$SPECIAL_NAS_NFS" && "$7" == "$HOME/NAS_Storage" ]]; }
+source "$1"
+sshnas
+mountnas
+ZSH
+HOME="$tmpdir/home with spaces" zsh -f "$tmpdir/check-aliases.zsh" "$tmpdir/special-aliases.zsh"
+render_special dot_zsh/wsl.zsh.tmpl > "$tmpdir/special-wsl.zsh"
+zsh -efc 'source "$1"; [[ $CLAUDE_OBSIDIAN_VAULT == "$SPECIAL_WIN_HOME/Documents/Obsidian Vault" ]]' _ "$tmpdir/special-wsl.zsh"
+render_special dot_zsh/help.zsh.tmpl > "$tmpdir/special-help.zsh"
+zsh -f -c 'source "$1"; output=$(myhelp); [[ $output == *sshnas* && $output == *mountnas* ]]' _ "$tmpdir/special-help.zsh"
+render_special dot_config/yazi/keymap.toml.tmpl > "$tmpdir/special-keymap.toml"
+python3 - "$tmpdir/special-keymap.toml" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], 'rb') as f:
+    keymap = tomllib.load(f)['mgr']['keymap']
+runs = {tuple(item['on']): item['run'] for item in keymap if item.get('for') == 'linux' and tuple(item['on']) in {('g', 'w'), ('g', 'd'), ('g', 'D'), ('g', 'v')}}
+home = "/mnt/c/Users/O'Brien Name"
+assert runs[('g', 'w')] == f'cd "{home}"'
+assert runs[('g', 'd')] == f'cd "{home}/Downloads"'
+assert runs[('g', 'D')] == f'cd "{home}/Desktop"'
+assert runs[('g', 'v')] == f'cd "{home}/Documents/Obsidian Vault"'
+PY
+
+# A Windows directory setting must not create Windows shortcuts on native Linux.
+linux_with_win='{"chezmoi":{"os":"linux","arch":"amd64","kernel":{"osrelease":"6.6.0"}},"wsl":{"win_home":"/mnt/c/Users/Example"}}'
+chezmoi --source "$source_dir" --config "$tmpdir/config.yaml" --override-data "$linux_with_win" \
+    execute-template --file "$source_dir/dot_config/yazi/keymap.toml.tmpl" > "$tmpdir/linux-keymap.toml"
+! grep -Fq 'Windows 用户目录' "$tmpdir/linux-keymap.toml" || exit 1
+grep -Fq '→ ~/Downloads' "$tmpdir/linux-keymap.toml"
 
 # The Docker shortcut only inspects usage, even if a user retains its old name.
 render dot_zsh_aliases.tmpl > "$tmpdir/aliases.zsh"

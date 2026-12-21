@@ -22,7 +22,7 @@ chezmoi diff
 chezmoi apply
 ```
 
-已有机器通常设 `bootstrap_packages = false`；它只跳过 Homebrew / mise 的整套初始化，原生 CLI 和 Yazi 的缺失检查仍会执行。
+已有机器可设置 `bootstrap_packages = false`，跳过 Homebrew 和 mise 初始化。另设 `ai_clis = []` 可跳过所有原生 CLI 检查，也可以只选需要的工具，例如 `ai_clis = ["codex"]`。这两项都写在 `local.toml` 顶层。Yazi 仍会检查插件。
 
 ## mise 运行时
 
@@ -75,7 +75,7 @@ Zinit 管理器缺失时，终端启动只跳过加载。需要时运行 `brew i
 
 ## Git、代理和本机定制
 
-`~/.gitconfig.local` 最后 include，`~/.zshrc.local` 最后 source。私有凭据 helper、iTerm2 集成和本机路径放在这些文件中；已有内容不会被 apply 覆盖。
+`~/.gitconfig.local` 最后 include，`~/.zshrc.local` 最后 source。Git 签名设置和凭据 helper 放在前者，iTerm2 集成和本机路径放在后者。同步前后用 `git config --global --includes --show-origin --get commit.gpgsign` 核对签名开关及来源。
 
 全局不再设置 `core.hooksPath`，项目的普通 hooks 和 worktree hooks 按 Git 的规则执行。已有 `~/.git-hooks` 文件保留，但不再自动接管每个项目。若项目确实需要调用可选的 `~/.git-hooks/commit-msg` 署名过滤器，应从项目自己的 hook 明确调用；该过滤器不转调其他 hook，不删除人类合作者 trailer。使用 LFS 的项目应自行确认项目中的 `git lfs install --local` hooks 已配置。
 
@@ -100,6 +100,7 @@ Grok 的代理只在本地端口监听时对该进程启用，可以用 `GROK_PR
 - `mac_clean`：预览空间，完全不执行删除。
 - `dprune`：显示 Docker 空间明细，不删除容器、镜像或数据卷。
 - `mac_check`：按系统报告的实际内存页大小计算占用。
+- `gscan` 会列出当前目录下的 Git 仓库和关联工作树。遇到无法读取的仓库时显示 `Unknown` 并返回非零。
 - `gpullall`：并行拉取当前目录下的 Git 仓库；支持含特殊字符的目录和 worktree，拉取失败返回非零。
 - AWS profile 切换函数：获取凭据等步骤全部成功后才切换环境，失败保留原环境。
 - 家庭网络函数：只在 Tailscale JSON 状态为 `Running` 时继续；启动中有限重试，未登录时明确失败。

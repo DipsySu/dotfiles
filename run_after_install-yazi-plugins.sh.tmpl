@@ -46,6 +46,12 @@ plugins_are_complete() {
         # A directory alone can be left behind by an interrupted install.  Yazi
         # loads each plugin through main.lua, so require the actual entrypoint.
         [ -s "$plugin_root/${plugin_name}.yazi/main.lua" ] || return 1
+        # mime-ext dispatches through these auxiliary modules as well.  A
+        # partial package can retain main.lua but still fail at runtime.
+        if [ "$plugin_name" = mime-ext ]; then
+            [ -s "$plugin_root/${plugin_name}.yazi/local.lua" ] || return 1
+            [ -s "$plugin_root/${plugin_name}.yazi/remote.lua" ] || return 1
+        fi
     done < <(plugin_uses)
 }
 

@@ -1,2 +1,3 @@
 #!/bin/bash
+AI_CLI_SELECTION={{ includeTemplate "ai-clis" . | fromJson | join "," | quote }}
 {{ include "scripts/ensure-ai-clis.sh" }}

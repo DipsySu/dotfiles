@@ -3,11 +3,14 @@
 # =================================================================
 
 # --- SSH / Mount ---
+# Quote once for the argument and again for the alias definition.
 {{- if .home.nas_ssh }}
-alias sshnas="ssh {{ .home.nas_ssh }}"
+{{- $ssh := .home.nas_ssh | replace "'" "'\\''" | squote }}
+alias sshnas={{ printf "ssh %s" $ssh | replace "'" "'\\''" | squote }}
 {{- end }}
 {{- if .home.nas_nfs }}
-alias mountnas="sudo mount -t nfs -o resvport,rw,soft,intr,tcp,nfsvers=4 {{ .home.nas_nfs }} ~/NAS_Storage"
+{{- $nfs := .home.nas_nfs | replace "'" "'\\''" | squote }}
+alias mountnas={{ printf "sudo mount -t nfs -o resvport,rw,soft,intr,tcp,nfsvers=4 %s \"$HOME/NAS_Storage\"" $nfs | replace "'" "'\\''" | squote }}
 {{- end }}
 
 # --- Git ---
@@ -36,7 +39,11 @@ alias mv='mv -i'
 # --- Network / debug ---
 alias ports='lsof -i -P -n | grep LISTEN'
 alias myip='curl -s ifconfig.me && echo'
+{{- if eq .chezmoi.os "darwin" }}
 alias localip="ipconfig getifaddr en0"
+{{- else }}
+alias localip="hostname -I | awk '{print \$1}'"
+{{- end }}
 alias ping='ping -c 5'
 
 # --- Quick navigation ---

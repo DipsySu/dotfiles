@@ -11,9 +11,32 @@ python_bin=$(command -v python3)
 [ -n "$python_bin" ] || { echo 'python3 is required for this test' >&2; exit 1; }
 ln -s "$python_bin" "$tmp_dir/bin/python3"
 printf '%s\n' '{"data":{"aws":{"profiles":[{"name":"audit_profile","region":"us-east-1","sso":false,"codeartifact":false}]},"home":{"tailscale_path":"","ssh_host":"example.invalid","pc_ip":"192.0.2.1"}}}' >"$tmp_dir/config.json"
-"$chezmoi_bin" --source "$tmp_dir/source" --config "$tmp_dir/config.json" execute-template <"$repo_dir/dot_zsh_functions.tmpl" >"$tmp_dir/functions.zsh"
+"$chezmoi_bin" --override-data '{"chezmoi":{"os":"darwin"}}' --source "$tmp_dir/source" --config "$tmp_dir/config.json" execute-template <"$repo_dir/dot_zsh_functions.tmpl" >"$tmp_dir/functions.zsh"
 /bin/zsh -n "$tmp_dir/functions.zsh"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+# macOS helpers are deliberately rendered under an explicit override, so this
+# remains testable on Linux. They must not be emitted for non-Darwin targets.
+"$chezmoi_bin" --override-data '{"chezmoi":{"os":"linux"}}' --source "$tmp_dir/source" --config "$tmp_dir/config.json" execute-template <"$repo_dir/dot_zsh_functions.tmpl" >"$tmp_dir/functions-linux.zsh"
+! grep -F 'mac_check()' "$tmp_dir/functions-linux.zsh" >/dev/null || fail 'macOS helpers rendered for Linux'
+grep -F 'function gpullall()' "$tmp_dir/functions-linux.zsh" >/dev/null || fail 'cross-platform Git helpers were omitted on Linux'
+/bin/zsh -f -c "source '$tmp_dir/functions.zsh'; typeset -p ts_path >/dev/null 2>&1" && fail 'Tailscale discovery leaked ts_path globally'
+
+# User-provided home endpoints are rendered as shell literals. Host aliases,
+# user@host, IPv4, IPv6, and empty values remain valid; unsafe syntax fails.
+quoted_home='{"data":{"home":{"tailscale_path":"/tmp/O'"'"'Neil Tools/tailscale","ssh_host":"user@router_alias","pc_ip":"2001:db8::1"}}}'
+printf '%s\n' "$quoted_home" >"$tmp_dir/quoted-home.json"
+"$chezmoi_bin" --source "$tmp_dir/source" --config "$tmp_dir/quoted-home.json" execute-template <"$repo_dir/dot_zsh_functions.tmpl" >"$tmp_dir/quoted-home.zsh"
+/bin/zsh -f -c "source '$tmp_dir/quoted-home.zsh'; [[ \$TAILSCALE_EXE == \"/tmp/O'Neil Tools/tailscale\" ]]" || fail 'tailscale path with quote or space was not preserved'
+for home_json in \
+  '{"data":{"home":{"tailscale_path":"","ssh_host":"","pc_ip":""}}}' \
+  '{"data":{"home":{"tailscale_path":"","ssh_host":"router_alias","pc_ip":"192.0.2.1"}}}' \
+  '{"data":{"home":{"tailscale_path":"","ssh_host":"user@[2001:db8::1]","pc_ip":"[2001:db8::2]"}}}'; do
+  printf '%s\n' "$home_json" >"$tmp_dir/home.json"
+  "$chezmoi_bin" --source "$tmp_dir/source" --config "$tmp_dir/home.json" execute-template <"$repo_dir/dot_zsh_functions.tmpl" >/dev/null || fail 'valid home endpoint value was rejected'
+done
+printf '%s\n' '{"data":{"home":{"tailscale_path":"","ssh_host":"not a valid hostname","pc_ip":"192.0.2.1"}}}' >"$tmp_dir/invalid-home.json"
+if "$chezmoi_bin" --source "$tmp_dir/source" --config "$tmp_dir/invalid-home.json" execute-template <"$repo_dir/dot_zsh_functions.tmpl" >/dev/null 2>&1; then fail 'invalid home.ssh_host rendered'; fi
 
 # A malicious-looking name is data; a .git file identifies a worktree.
 mkdir -p "$tmp_dir/repos/repo\$(touch PWNED)" "$tmp_dir/repos/worktree"
@@ -32,6 +55,27 @@ set -e
 [ "$pull_status" -ne 0 ] || fail 'gpullall hid a failed pull'
 grep -F 'repo$(touch PWNED)' "$tmp_dir/gpull.out" >/dev/null || fail 'gpullall skipped a valid repository'
 grep -F 'worktree' "$tmp_dir/gpull.out" >/dev/null || fail 'gpullall did not support a .git file'
+
+# gscan accepts linked-worktree markers, reports Git failures as Unknown, and
+# returns nonzero only when it encountered one.  An empty directory is fine.
+cat >"$tmp_dir/bin/git" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *broken*branch*) exit 9;;
+  *broken*status*) exit 9;;
+  *branch*) printf '%s\n' main;;
+  *status*) exit 0;;
+esac
+EOF
+chmod 700 "$tmp_dir/bin/git"
+mkdir -p "$tmp_dir/scan/worktree" "$tmp_dir/scan/broken"
+: >"$tmp_dir/scan/worktree/.git"
+: >"$tmp_dir/scan/broken/.git"
+if ( cd "$tmp_dir/scan"; PATH="$tmp_dir/bin:/usr/bin:/bin" /bin/zsh -f -c "source '$tmp_dir/functions.zsh'; gscan" ) >"$tmp_dir/gscan.out" 2>&1; then fail 'gscan hid a Git failure'; fi
+grep -F 'worktree' "$tmp_dir/gscan.out" >/dev/null || fail 'gscan skipped a .git-file worktree'
+grep -F '❓ Unknown' "$tmp_dir/gscan.out" >/dev/null || fail 'gscan did not mark Git failure unknown'
+mkdir -p "$tmp_dir/scan-empty"
+( cd "$tmp_dir/scan-empty"; PATH="$tmp_dir/bin:/usr/bin:/bin" /bin/zsh -f -c "source '$tmp_dir/functions.zsh'; gscan" ) >/dev/null || fail 'gscan failed in an empty directory'
 
 # A failed credential export leaves the original session untouched.
 cat >"$tmp_dir/aws-failure.zsh" <<EOF
@@ -120,6 +164,30 @@ done
 : >"$tmp_dir/state"
 TAILSCALE_TEST_MODE=starting_then_running TAILSCALE_TEST_STATE="$tmp_dir/state" PATH="$tmp_dir/bin:/usr/bin:/bin" /bin/zsh -f -c "source '$tmp_dir/functions.zsh'; TAILSCALE_EXE='$tmp_dir/bin/tailscale'; sleep() { :; }; _ensure_tailscale" >/dev/null || fail 'tailscale did not refresh Starting state'
 
+# Home helpers must not claim success or mask failures from Tailscale, sudo, or SSH.
+cat >"$tmp_dir/bin/ssh" <<'EOF'
+#!/bin/sh
+exit "${SSH_TEST_STATUS:-0}"
+EOF
+cat >"$tmp_dir/bin/sudo" <<'EOF'
+#!/bin/sh
+exit "${SUDO_TEST_STATUS:-0}"
+EOF
+cat >"$tmp_dir/bin/memory_pressure" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod 700 "$tmp_dir/bin/ssh" "$tmp_dir/bin/sudo" "$tmp_dir/bin/memory_pressure"
+for helper in wake_home sleep_home check_home ssh_istore; do
+  if TAILSCALE_TEST_MODE=loggedout TAILSCALE_TEST_STATE="$tmp_dir/state" PATH="$tmp_dir/bin:/usr/bin:/bin" /bin/zsh -f -c "source '$tmp_dir/functions.zsh'; TAILSCALE_EXE='$tmp_dir/bin/tailscale'; $helper" >/dev/null 2>&1; then fail "$helper hid a Tailscale failure"; fi
+  if TAILSCALE_TEST_MODE=starting_then_running TAILSCALE_TEST_STATE="$tmp_dir/state" SSH_TEST_STATUS=23 PATH="$tmp_dir/bin:/usr/bin:/bin" /bin/zsh -f -c "source '$tmp_dir/functions.zsh'; TAILSCALE_EXE='$tmp_dir/bin/tailscale'; sleep() { :; }; $helper" >/dev/null 2>&1; then fail "$helper hid an SSH failure"; fi
+done
+# wake_home's probe is a pipeline; an unsuccessful probe must not turn into a
+# successful wake merely because the preceding SSH command happened to exit 0.
+if TAILSCALE_TEST_MODE=starting_then_running TAILSCALE_TEST_STATE="$tmp_dir/state" SSH_TEST_STATUS=0 PATH="$tmp_dir/bin:/usr/bin:/bin" /bin/zsh -f -c "source '$tmp_dir/functions.zsh'; TAILSCALE_EXE='$tmp_dir/bin/tailscale'; sleep() { :; }; wake_home" >/dev/null 2>&1; then fail 'wake_home hid a failed probe'; fi
+if SUDO_TEST_STATUS=31 PATH="$tmp_dir/bin:/usr/bin:/bin" /bin/zsh -f -c "source '$tmp_dir/functions.zsh'; mac_purge" >"$tmp_dir/purge.out" 2>&1; then fail 'mac_purge hid sudo failure'; fi
+! grep -F '内存缓存已清理' "$tmp_dir/purge.out" >/dev/null || fail 'mac_purge reported success after sudo failure'
+
 # mac_clean remains read-only; mocks record any accidental destructive call.
 for command_name in rm sudo tmutil docker; do
   printf '%s\n' '#!/bin/sh' 'printf "%s %s\\n" "$(basename "$0")" "$*" >>"$SHELL_SAFETY_LOG"' 'exit 0' >"$tmp_dir/bin/$command_name"
@@ -135,6 +203,7 @@ check_page_size() {
   local page_size=$1 pages=$2
   cat >"$tmp_dir/mac-check.zsh" <<EOF
 source '$tmp_dir/functions.zsh'
+docker() { return 1; }
 system_profiler() { print 'Model Name: Test\nChip: Test\nMemory: 8 GB'; }; uptime() { print 'up 1 day, 1 user, load averages: 0.00 0.00 0.00'; }; diskutil() { print 'Disk Size: 8 GB'; }
 vm_stat() { print 'Mach Virtual Memory Statistics: (page size of $page_size bytes)'; print 'Pages free: $pages.'; print 'Pages active: $pages.'; print 'Pages inactive: $pages.'; print 'Pages wired down: $pages.'; print 'Pages occupied by compressor: $pages.'; print 'Pages swapped out: 0.'; }
 sysctl() { print 8589934592; }; memory_pressure() { print 'System-wide memory free percentage: 50%'; }; ps() { print 'USER PID %CPU %MEM COMMAND'; }
@@ -144,4 +213,47 @@ EOF
 }
 check_page_size 4096 262144
 check_page_size 16384 65536
+
+# Structured ps output has no header. Verify CPU and RSS ranks use numeric
+# fields, RSS is displayed in MiB, and per-user CPU totals are sorted too.
+cat >"$tmp_dir/mac-processes.zsh" <<EOF
+source '$tmp_dir/functions.zsh'
+docker() { return 1; }
+system_profiler() { print 'Model Name: Test\nChip: Test\nMemory: 8 GB'; }; uptime() { print 'up 1 day, 1 user, load averages: 0.00 0.00 0.00'; }; diskutil() { print 'Disk Size: 8 GB'; }
+vm_stat() { print 'Mach Virtual Memory Statistics: (page size of 4096 bytes)'; print 'Pages free: 1.'; print 'Pages active: 1.'; print 'Pages inactive: 1.'; print 'Pages wired down: 1.'; print 'Pages occupied by compressor: 1.'; print 'Pages swapped out: 0.'; }
+sysctl() { print 8589934592; }; memory_pressure() { print 'System-wide memory free percentage: 50%'; }
+top() { :; }; clear() { :; }
+ps() {
+  case "\$*" in
+    *user=,pid=,pcpu=,pmem=,rss=,comm=*)
+      print 'alice 101 9.8 1.0 9728 App Name'
+      print 'bob 102 100.2 0.5 2048 highcpu'
+      print 'carol 103 85.3 2.1 19456 highrss'
+      print 'alice 104 4.0 0.2 512 aliceextra' ;;
+    *user=,pcpu=*) print 'alice 9.8'; print 'bob 100.2'; print 'carol 85.3'; print 'alice 4.0' ;;
+  esac
+}
+mac_check
+mac_mem
+mac_cpu
+(sleep() { exit 0; }; mac_monitor)
+EOF
+/bin/zsh -f "$tmp_dir/mac-processes.zsh" >"$tmp_dir/mac-processes.out"
+python3 - "$tmp_dir/mac-processes.out" <<'PY'
+from pathlib import Path
+import sys
+lines = Path(sys.argv[1]).read_text().splitlines()
+def rows(label, skip=1, count=4):
+    start = next(i for i, line in enumerate(lines) if label in line) + skip
+    return [line.split() for line in lines[start:start+count]]
+assert [r[0] for r in rows("CPU 占用最高", 2)] == ["102", "103", "101", "104"]
+for label in ("内存占用最高的 5", "内存占用最高的 15"):
+    assert "RSS(MiB)" in rows(label, count=1)[0]
+    ranking = rows(label, 2)
+    assert [r[0] for r in ranking] == ["103", "101", "102", "104"]
+    assert ranking[1][3:] == ["9.5", "App", "Name"]
+assert rows("所有用户的 CPU", count=3) == [["bob", "100.2%"], ["carol", "85.3%"], ["alice", "13.8%"]]
+assert [r[0] for r in rows("CPU Top 5")] == ["100.2%", "85.3%", "9.8%", "4.0%"]
+assert [r[1] for r in rows("内存 Top 5")] == ["19.0", "9.5", "2.0", "0.5"]
+PY
 printf 'PASS: shell function safety regressions\n'

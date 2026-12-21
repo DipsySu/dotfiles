@@ -10,6 +10,26 @@ AI_CLI_SNAPSHOT_ACTIVE=0
 AI_CLI_KEEP_TMP=0
 AI_CLI_SNAPSHOT_SEQ=0
 
+# No selection supplied (standalone use) defaults to all. Empty means none.
+AI_CLI_SELECTION=${AI_CLI_SELECTION-codex,claude,agy,grok}
+
+ai_cli_selected() {
+    [[ ",$AI_CLI_SELECTION," == *",$1,"* ]]
+}
+
+ai_cli_validate_selection() {
+    local tool
+    local -a tools
+    [ -n "$AI_CLI_SELECTION" ] || return 0
+    IFS=, read -r -a tools <<< "$AI_CLI_SELECTION"
+    for tool in "${tools[@]}"; do
+        case "$tool" in
+            codex|claude|agy|grok) ;;
+            *) printf 'Unknown AI CLI requested: %s (supported: codex, claude, agy, grok).\n' "$tool" >&2; return 1 ;;
+        esac
+    done
+}
+
 ai_cli_cleanup() {
     local status=$?
     if [ -n "${AI_CLI_TMP:-}" ] && { [ "$AI_CLI_SNAPSHOT_ACTIVE" -ne 0 ] || [ "$AI_CLI_KEEP_TMP" -ne 0 ]; }; then
@@ -35,7 +55,27 @@ ai_cli_prepare_tmp() {
 }
 
 ai_cli_is_entry() {
-    [ -x "$1" ]
+    [ -f "$1" ] && [ -x "$1" ]
+}
+
+# Check conflicts before the vendor installer gets a chance to change files.
+ai_cli_ensure_entry() {
+    local label="$1" path="$2" installer="$3"
+    if ai_cli_is_entry "$path"; then
+        printf '%s CLI: already installed.\n' "$label"
+        return 0
+    fi
+    if [ -d "$path" ]; then
+        printf '%s CLI path is a directory: %s\n' "$label" "$path" >&2
+        return 1
+    fi
+    # Grok creates an agent link itself. Preserve any existing user entry.
+    if [ "$label" = Grok ] && [ -e "$AI_CLI_GROK_BIN/agent" ]; then
+        printf 'Grok installer would replace an existing entry: %s/agent\n' "$AI_CLI_GROK_BIN" >&2
+        return 1
+    fi
+    "$installer" || return 1
+    ai_cli_require_entry "$label" "$path"
 }
 
 ai_cli_require_entry() {
@@ -227,27 +267,35 @@ ai_cli_add_grok_links() {
 
 ai_cli_main() {
     local platform failures=0
+    ai_cli_validate_selection || return 1
     platform=$(uname -s)
     case "$platform" in
         Darwin|Linux) ;;
         *) printf 'Skipping AI CLI setup: unsupported platform %s (macOS/Linux only).\n' "$platform" >&2; return 0 ;;
     esac
-    mkdir -p "$AI_CLI_LOCAL_BIN" "$AI_CLI_GROK_BIN" || return 1
+    # An explicit empty selection is a no-op.  In particular, do not repair
+    # Grok links or create directories on machines which have disabled it.
+    if [ -z "$AI_CLI_SELECTION" ]; then
+        printf '%s\n' 'Skipping AI CLI setup: no tools selected.'
+        return 0
+    fi
+    mkdir -p "$AI_CLI_LOCAL_BIN" || return 1
+    if ai_cli_selected grok; then
+        mkdir -p "$AI_CLI_GROK_BIN" || return 1
+    fi
     export PATH="$AI_CLI_LOCAL_BIN:$PATH"
     ai_cli_prepare_tmp || { printf '%s\n' 'Unable to create temporary directory for AI CLI setup.' >&2; return 1; }
 
-    if ai_cli_is_entry "$AI_CLI_LOCAL_BIN/codex"; then printf '%s\n' 'Codex CLI: already installed.'; else ai_cli_install_codex || failures=1; fi
-    ai_cli_require_entry Codex "$AI_CLI_LOCAL_BIN/codex" || failures=1
-    if ai_cli_is_entry "$AI_CLI_LOCAL_BIN/claude"; then printf '%s\n' 'Claude CLI: already installed.'; else ai_cli_install_claude || failures=1; fi
-    ai_cli_require_entry Claude "$AI_CLI_LOCAL_BIN/claude" || failures=1
-    if ai_cli_is_entry "$AI_CLI_LOCAL_BIN/agy"; then printf '%s\n' 'Antigravity CLI: already installed.'; else ai_cli_install_agy || failures=1; fi
-    ai_cli_require_entry Antigravity "$AI_CLI_LOCAL_BIN/agy" || failures=1
-    if ai_cli_is_entry "$AI_CLI_GROK_BIN/grok"; then printf '%s\n' 'Grok CLI: already installed.'; else ai_cli_install_grok || failures=1; fi
-    ai_cli_add_grok_links || failures=1
-    ai_cli_require_entry Grok "$AI_CLI_GROK_BIN/grok" || failures=1
-    ai_cli_require_entry 'Grok agent' "$AI_CLI_GROK_BIN/agent" || failures=1
-    ai_cli_require_entry 'Grok shell link' "$AI_CLI_LOCAL_BIN/grok" || failures=1
-    ai_cli_require_entry 'Grok agent shell link' "$AI_CLI_LOCAL_BIN/agent" || failures=1
+    if ai_cli_selected codex; then ai_cli_ensure_entry Codex "$AI_CLI_LOCAL_BIN/codex" ai_cli_install_codex || failures=1; fi
+    if ai_cli_selected claude; then ai_cli_ensure_entry Claude "$AI_CLI_LOCAL_BIN/claude" ai_cli_install_claude || failures=1; fi
+    if ai_cli_selected agy; then ai_cli_ensure_entry Antigravity "$AI_CLI_LOCAL_BIN/agy" ai_cli_install_agy || failures=1; fi
+    if ai_cli_selected grok; then
+        ai_cli_ensure_entry Grok "$AI_CLI_GROK_BIN/grok" ai_cli_install_grok || failures=1
+        ai_cli_add_grok_links || failures=1
+        ai_cli_require_entry 'Grok agent' "$AI_CLI_GROK_BIN/agent" || failures=1
+        ai_cli_require_entry 'Grok shell link' "$AI_CLI_LOCAL_BIN/grok" || failures=1
+        ai_cli_require_entry 'Grok agent shell link' "$AI_CLI_LOCAL_BIN/agent" || failures=1
+    fi
     return "$failures"
 }
 

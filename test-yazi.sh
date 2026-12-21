@@ -53,6 +53,10 @@ while IFS= read -r use; do
         : > "$root/$name.yazi/main.lua"
     else
         printf '%s\n' '-- test plugin' > "$root/$name.yazi/main.lua"
+        if [ "$name" = mime-ext ] && [ "${FAKE_YA_OMIT_MIME_AUX:-0}" != 1 ]; then
+            printf '%s\n' '-- test local module' > "$root/$name.yazi/local.lua"
+            printf '%s\n' '-- test remote module' > "$root/$name.yazi/remote.lua"
+        fi
     fi
 done
 EOF
@@ -63,6 +67,8 @@ run_yazi >"$log_dir/first.out"
 stamp="$state_dir/chezmoi/yazi-plugins.sha256"
 [ -f "$stamp" ] || fail 'complete installation did not write a stamp'
 while IFS= read -r plugin; do [ -f "$config_dir/yazi/plugins/$plugin/main.lua" ] || fail "missing main.lua for $plugin"; done < <(plugin_names "$config_dir/yazi/package.toml")
+[ -s "$config_dir/yazi/plugins/mime-ext.yazi/local.lua" ] || fail 'missing mime-ext local.lua'
+[ -s "$config_dir/yazi/plugins/mime-ext.yazi/remote.lua" ] || fail 'missing mime-ext remote.lua'
 
 run_yazi >"$log_dir/second.out"
 [ "$(wc -l < "$log_dir/ya.calls" | tr -d ' ')" = 1 ] || fail 'complete unchanged plugins reinstalled'
@@ -81,6 +87,21 @@ rm -f "$config_dir/yazi/plugins/$first_plugin/main.lua"
 if FAKE_YA_EMPTY_FILE=1 run_yazi >"$log_dir/zero-byte.out" 2>&1; then fail 'zero-byte plugin entrypoint returned success'; fi
 [ "$(cat "$stamp")" = "$stamp_before_zero" ] || fail 'zero-byte plugin entrypoint changed the stamp'
 
+# mime-ext is incomplete when either auxiliary module is absent, even if its
+# main.lua remains present.  A failed repair must be visible and retain stamp.
+stamp_before_mime_aux=$(cat "$stamp")
+rm -f "$config_dir/yazi/plugins/mime-ext.yazi/local.lua"
+if FAKE_YA_OMIT_MIME_AUX=1 run_yazi >"$log_dir/mime-aux-missing.out" 2>&1; then fail 'missing mime-ext local.lua returned success'; fi
+[ "$(cat "$stamp")" = "$stamp_before_mime_aux" ] || fail 'mime-ext auxiliary repair changed the stamp'
+run_yazi >"$log_dir/mime-aux-repair.out"
+[ -s "$config_dir/yazi/plugins/mime-ext.yazi/local.lua" ] || fail 'missing mime-ext local.lua was not repaired'
+stamp_before_mime_remote=$(cat "$stamp")
+rm -f "$config_dir/yazi/plugins/mime-ext.yazi/remote.lua"
+if FAKE_YA_OMIT_MIME_AUX=1 run_yazi >"$log_dir/mime-remote-missing.out" 2>&1; then fail 'missing mime-ext remote.lua returned success'; fi
+[ "$(cat "$stamp")" = "$stamp_before_mime_remote" ] || fail 'mime-ext remote repair changed the stamp'
+run_yazi >"$log_dir/mime-remote-repair.out"
+[ -s "$config_dir/yazi/plugins/mime-ext.yazi/remote.lua" ] || fail 'missing mime-ext remote.lua was not repaired'
+
 # A manifest change installs the new plugin, refreshes the stamp, and then
 # becomes idempotent after every entrypoint exists.
 cat >> "$config_dir/yazi/package.toml" <<'EOF'
@@ -89,12 +110,12 @@ cat >> "$config_dir/yazi/package.toml" <<'EOF'
 use = "example/repo:extra.yazi"
 EOF
 run_yazi >"$log_dir/manifest-change.out"
-[ "$(wc -l < "$log_dir/ya.calls" | tr -d ' ')" = 4 ] || fail 'manifest change did not install once'
+[ "$(wc -l < "$log_dir/ya.calls" | tr -d ' ')" = 8 ] || fail 'manifest change did not install once'
 [ -s "$config_dir/yazi/plugins/extra.yazi/main.lua" ] || fail 'manifest change did not install the new entrypoint'
 stamp_after_manifest=$(cat "$stamp")
 [ "$stamp_after_manifest" != "$stamp_before_zero" ] || fail 'manifest change did not refresh the stamp'
 run_yazi >"$log_dir/manifest-steady.out"
-[ "$(wc -l < "$log_dir/ya.calls" | tr -d ' ')" = 4 ] || fail 'complete changed manifest reinstalled'
+[ "$(wc -l < "$log_dir/ya.calls" | tr -d ' ')" = 8 ] || fail 'complete changed manifest reinstalled'
 
 # A failed repair leaves the current stamp; the next apply retries and only
 # stamps after every plugin has a non-empty entrypoint.
@@ -105,6 +126,6 @@ if FAKE_YA_FAIL=1 run_yazi >"$log_dir/failure.out" 2>&1; then fail 'failed plugi
 if FAKE_YA_EMPTY=1 run_yazi >"$log_dir/empty.out" 2>&1; then fail 'empty plugin directories returned success'; fi
 [ "$(cat "$stamp")" = "$stamp_before" ] || fail 'empty plugin directories changed the stamp'
 run_yazi >"$log_dir/retry.out"
-[ "$(wc -l < "$log_dir/ya.calls" | tr -d ' ')" = 7 ] || fail 'failed plugin repair was not retried'
+[ "$(wc -l < "$log_dir/ya.calls" | tr -d ' ')" = 11 ] || fail 'failed plugin repair was not retried'
 
 printf '%s\n' 'PASS: Yazi plugin installer fixtures'

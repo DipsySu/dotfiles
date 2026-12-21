@@ -15,6 +15,13 @@ fakebin="$tmpdir/bin"
 mkdir -p "$fakebin"
 config="$tmpdir/config.yaml"
 cp "$source_dir/.chezmoi.yaml.example" "$config"
+cat >>"$config" <<'EOF'
+  disabled_mise_tools:
+    - ruby
+  extra_mise_tools:
+    ruby: "3.4.1"
+    zig: "0.14.0"
+EOF
 
 cat >"$fakebin/mise" <<'EOF'
 #!/bin/sh
@@ -48,12 +55,18 @@ assert_version_call() {
     grep -Fqx 'args=--version no_config=1 offline=1' "$1"
 }
 
+assert_extra_tool_filtering() {
+    if grep -Fq '"ruby" =' "$1"; then echo 'disabled extra tool was rendered' >&2; exit 1; fi
+    grep -Fqx '"zig" = "0.14.0"' "$1"
+}
+
 for version in 2026.4.18 2026.8.3; do
     output="$tmpdir/$version.toml"
     log="$tmpdir/$version.log"
     render_with_mise "$version" "$output" "$log"
     assert_toml "$output" absent
     assert_version_call "$log"
+    assert_extra_tool_filtering "$output"
     if grep -Fxq 'upgrade.auto_prune = false' "$output"; then
         echo "old mise $version rendered an unsupported setting" >&2
         exit 1
@@ -67,6 +80,7 @@ for version in 2026.8.4 2026.9.1; do
     render_with_mise "$version" "$output" "$log"
     assert_toml "$output" false
     assert_version_call "$log"
+    assert_extra_tool_filtering "$output"
     grep -Fqx 'upgrade.auto_prune = false' "$output"
 done
 
@@ -80,11 +94,26 @@ fi
 assert_version_call "$unknown_log"
 grep -Fq 'cannot parse mise version' "$tmpdir/unknown.err"
 
+# Exercise both a standard installation missing from PATH and a fresh machine.
+# Use an isolated template to keep host binaries out of the two fixtures.
+fallback="$tmpdir/prefix/bin"
+mkdir -p "$fallback" "$tmpdir/no-tools" "$tmpdir/home"
+sed -e "s|/opt/homebrew/bin/mise|$fallback/mise|g" \
+    -e "s|/usr/local/bin/mise|$fallback/mise|g" \
+    -e "s|/home/linuxbrew/.linuxbrew/bin/mise|$fallback/mise|g" \
+    "$source_dir/dot_config/mise/config.toml.tmpl" >"$tmpdir/fallback.tmpl"
+cp "$fakebin/mise" "$fallback/mise"
+MISE_MOCK_VERSION=2026.8.3 MISE_MOCK_LOG="$tmpdir/fallback.log" HOME="$tmpdir/home" PATH="$tmpdir/no-tools" \
+    "$chezmoi_bin" --source "$source_dir" --config "$config" \
+    execute-template --file "$tmpdir/fallback.tmpl" >"$tmpdir/fallback.toml"
+assert_version_call "$tmpdir/fallback.log"
+assert_toml "$tmpdir/fallback.toml" absent
+rm "$fallback/mise"
 no_mise_output="$tmpdir/no-mise.toml"
-mkdir -p "$tmpdir/no-tools"
-PATH="$tmpdir/no-tools" "$chezmoi_bin" --source "$source_dir" --config "$config" \
-    execute-template --file "$source_dir/dot_config/mise/config.toml.tmpl" >"$no_mise_output"
+HOME="$tmpdir/home" PATH="$tmpdir/no-tools" "$chezmoi_bin" --source "$source_dir" --config "$config" \
+    execute-template --file "$tmpdir/fallback.tmpl" >"$no_mise_output"
 assert_toml "$no_mise_output" false
 grep -Fqx 'upgrade.auto_prune = false' "$no_mise_output"
+assert_extra_tool_filtering "$no_mise_output"
 
 echo "mise compatibility checks passed"

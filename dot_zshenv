@@ -6,9 +6,16 @@
 # in the existing .zshrc hooks.
 if [[ ! -o interactive ]]; then
     function _setup_noninteractive_tool_path() {
-        local -a native other shims brew system managed
+        local -a venv native other shims brew system managed
         local -a inherited
         local dir mise_shims
+
+        venv=()
+        # An activated virtualenv intentionally supplies its own executables.
+        # Honor it only when activation has explicitly placed it on PATH.
+        if [[ -n "${VIRTUAL_ENV-}" && -d "$VIRTUAL_ENV/bin" && ${path[(Ie)$VIRTUAL_ENV/bin]} -gt 0 ]]; then
+            venv+=("$VIRTUAL_ENV/bin")
+        fi
 
         native=()
         for dir in "$HOME/.local/bin" "$HOME/.grok/bin"; do
@@ -35,7 +42,7 @@ if [[ ! -o interactive ]]; then
             [[ -d "$dir" ]] && brew+=("$dir")
         done
 
-        managed=("${native[@]}" "${shims[@]}" "${brew[@]}")
+        managed=("${venv[@]}" "${native[@]}" "${shims[@]}" "${brew[@]}")
         inherited=("${path[@]}")
         other=()
         system=()
@@ -51,7 +58,7 @@ if [[ ! -o interactive ]]; then
         done
 
         typeset -gU path
-        path=("${native[@]}" "${other[@]}" "${shims[@]}" "${brew[@]}" "${system[@]}")
+        path=("${venv[@]}" "${native[@]}" "${other[@]}" "${shims[@]}" "${brew[@]}" "${system[@]}")
     }
 
     _setup_noninteractive_tool_path

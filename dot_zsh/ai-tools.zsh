@@ -1,7 +1,14 @@
 # AI CLI 由官方安装器安装，这里配置 PATH、补全和交互式别名。
 # mise 会在提示符和切换目录时刷新 PATH；随后恢复独立安装入口的优先级。
 _ai_tools_prefer_native_bin() {
-    path=("$HOME/.local/bin" $path)
+    local -a preferred
+    if [[ -n "${VIRTUAL_ENV-}" && -d "$VIRTUAL_ENV/bin" && ${path[(Ie)$VIRTUAL_ENV/bin]} -gt 0 ]]; then
+        preferred+=("$VIRTUAL_ENV/bin")
+    fi
+    preferred+=("$HOME/.local/bin")
+    [[ -d "$HOME/.grok/bin" ]] && preferred+=("$HOME/.grok/bin")
+    typeset -gU path
+    path=("${preferred[@]}" $path)
 }
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _ai_tools_prefer_native_bin
@@ -9,10 +16,7 @@ add-zsh-hook chpwd _ai_tools_prefer_native_bin
 _ai_tools_prefer_native_bin
 
 # Grok CLI
-if [[ -d "$HOME/.grok/bin" ]]; then
-    path=("$HOME/.grok/bin" $path)
-    [[ -d "$HOME/.grok/completions/zsh" ]] && fpath=("$HOME/.grok/completions/zsh" $fpath)
-fi
+[[ -d "$HOME/.grok/completions/zsh" ]] && fpath=("$HOME/.grok/completions/zsh" $fpath)
 
 # Claude Code 常用别名
 alias clp='claude --permission-mode bypassPermissions'

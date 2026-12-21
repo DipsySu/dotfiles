@@ -25,6 +25,7 @@ EOF
 cat >"$fakebin/curl" <<'EOF'
 #!/bin/bash
 if [ "${1:-}" = "-s" ]; then exit 0; fi
+printf '%s\n' "$*" >> "$TEST_LOG/downloads"
 printf '%s\n' '#!/bin/bash'
 EOF
 cat >"$fakebin/git" <<'EOF'
@@ -33,6 +34,10 @@ exit 0
 EOF
 cat >"$fakebin/brew" <<'EOF'
 #!/bin/bash
+if [ "$1" = shellenv ]; then
+    echo "export PATH=$BREW_FIXTURE_BIN:$PATH"
+    exit 0
+fi
 printf '%s\n' "$*" >>"$TEST_LOG/brew.args"
 for arg in "$@"; do case "$arg" in --file=*) cp "${arg#--file=}" "$TEST_LOG/Brewfile.used";; esac; done
 if [ "${FAKE_BREW_FAIL:-0}" = 1 ] && [ "${1:-}" = bundle ]; then exit 7; fi
@@ -48,6 +53,8 @@ cat >"$fakebin/git-lfs" <<'EOF'
 #!/bin/bash
 exit 0
 EOF
+# The Linux branch must not reach a real shell or package installer.
+ln -s /bin/sh "$fakebin/zsh"
 chmod +x "$fakebin/curl" "$fakebin/git" "$fakebin/brew" "$fakebin/mise" "$fakebin/git-lfs"
 
 render_bootstrap false false "$tmpdir/bootstrap-false.sh"
@@ -71,6 +78,21 @@ if TEST_LOG="$logdir" HOME="$tmpdir/home-true" PATH="$fakebin:/usr/bin:/bin" SHE
     echo "expected failed Mise bootstrap to return non-zero" >&2; exit 1
 fi
 grep -qx 'install' "$logdir/mise.args"
+
+# Simulate a standard Homebrew prefix not yet loaded by the login shell.
+# Redirect both standard locations to the fixture, including on Intel and Linux.
+prefix="$tmpdir/prefix/bin"
+mkdir -p "$prefix"
+mv "$fakebin/brew" "$prefix/brew"
+sed -e "s|/opt/homebrew/bin/brew|$prefix/brew|g" \
+    -e "s|/usr/local/bin/brew|$prefix/brew|g" \
+    -e "s|/home/linuxbrew/.linuxbrew/bin/brew|$prefix/brew|g" \
+    "$tmpdir/bootstrap-true.sh" >"$tmpdir/prefix.sh"
+rm -f "$logdir/brew.args"
+TEST_LOG="$logdir" HOME="$tmpdir/home-true" PATH="$fakebin:/usr/bin:/bin" SHELL=/bin/zsh \
+    BREW_FIXTURE_BIN="$prefix" bash "$tmpdir/prefix.sh" >"$logdir/prefix.out"
+grep -q '^bundle --no-upgrade' "$logdir/brew.args"
+[ ! -s "$logdir/downloads" ] || { echo 'existing Homebrew triggered a download' >&2; exit 1; }
 
 # A real chezmoi apply in an isolated source/destination must back up the
 # pre-existing file before it is replaced, and the run-once script must not
@@ -120,6 +142,45 @@ HOME="$backup_home" XDG_STATE_HOME="$backup_state" PATH="$fakebin:/usr/bin:/bin"
 [ -d "$collision_dir-1" ]
 rm -f "$fakebin/date"
 
+# The backup allowlist keeps every handwritten managed entry, including a
+# dangling symlink, without recursively copying runtime/cache directories.
+allowlist_home="$tmpdir/allowlist-home"
+allowlist_state="$tmpdir/allowlist-state"
+mkdir -p "$allowlist_home/.zsh" "$allowlist_home/.config/yazi/scripts" \
+    "$allowlist_home/.config/yazi/flavors/codex-night.yazi" \
+    "$allowlist_home/.config/yazi/cache" "$allowlist_home/.local/bin"
+printf '%s\n' 'brewfile' >"$allowlist_home/.Brewfile"
+printf '%s\n' 'zsh module' >"$allowlist_home/.zsh/ai-tools.zsh"
+printf '%s\n' 'yazi script' >"$allowlist_home/.config/yazi/scripts/clip.sh"
+printf '%s\n' 'yazi flavor' >"$allowlist_home/.config/yazi/flavors/codex-night.yazi/flavor.toml"
+printf '%s\n' 'wake command' >"$allowlist_home/.local/bin/wake"
+printf '%s\n' 'runtime cache' >"$allowlist_home/.config/yazi/cache/keep-out"
+ln -s /nonexistent/managed-stop "$allowlist_home/.local/bin/stop"
+HOME="$allowlist_home" XDG_STATE_HOME="$allowlist_state" PATH="/usr/bin:/bin" \
+    bash "$source_dir/run_once_before_00-backup-config.sh.tmpl" >"$logdir/backup-allowlist.out"
+allowlist_backup="$(find "$allowlist_state/chezmoi-backups/pre-apply" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+[ "$(cat "$allowlist_backup/.Brewfile")" = 'brewfile' ]
+[ "$(cat "$allowlist_backup/.zsh/ai-tools.zsh")" = 'zsh module' ]
+[ "$(cat "$allowlist_backup/.config/yazi/scripts/clip.sh")" = 'yazi script' ]
+[ "$(cat "$allowlist_backup/.config/yazi/flavors/codex-night.yazi/flavor.toml")" = 'yazi flavor' ]
+[ "$(cat "$allowlist_backup/.local/bin/wake")" = 'wake command' ]
+[ -L "$allowlist_backup/.local/bin/stop" ]
+[ "$(readlink "$allowlist_backup/.local/bin/stop")" = /nonexistent/managed-stop ]
+[ ! -e "$allowlist_backup/.config/yazi/cache/keep-out" ]
+
+# A same-named directory must stop the backup rather than being copied
+# recursively into the pre-apply snapshot.
+reject_home="$tmpdir/reject-directory-home"
+reject_state="$tmpdir/reject-directory-state"
+mkdir -p "$reject_home/.local/bin/wake"
+if HOME="$reject_home" XDG_STATE_HOME="$reject_state" PATH="/usr/bin:/bin" \
+    bash "$source_dir/run_once_before_00-backup-config.sh.tmpl" >"$logdir/backup-directory.out" 2>&1; then
+    echo "expected same-named directory backup to fail" >&2; exit 1
+fi
+grep -Fq 'refusing to recursively back up directory' "$logdir/backup-directory.out"
+reject_backup="$(find "$reject_state/chezmoi-backups/pre-apply" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+[ ! -e "$reject_backup/.local/bin/wake" ]
+
 # A failed copy must stop the apply before an existing file can be replaced.
 failed_home="$tmpdir/failed-home"
 failed_state="$tmpdir/failed-state"
@@ -157,5 +218,22 @@ if HOME="$quick_home" PATH="$fakebin:/usr/bin:/bin" bash "$source_dir/quick-inst
     echo "expected quick-install to fail when curl fails" >&2; exit 1
 fi
 ! grep -q '安装完成' "$logdir/quick-failure.out" || exit 1
+
+# New test files, CI metadata and caches must stay out of the target tree,
+# including untracked Python bytecode from local checks in the source directory.
+ignore_src="$tmpdir/ignore-source"
+ignore_home="$tmpdir/ignore-home"
+mkdir -p "$ignore_src/dot_local/bin/__pycache__" "$ignore_src/__pycache__" "$ignore_src/.github/workflows" "$ignore_home"
+cp "$source_dir/.chezmoiignore" "$source_dir/.gitignore" "$ignore_src/"
+touch "$ignore_src/test-new.sh" "$ignore_src/dot_local/bin/__pycache__/wake.pyc" \
+      "$ignore_src/dot_local/bin/loose.pyc" "$ignore_src/__pycache__/example.pyc" \
+      "$ignore_src/.github/workflows/test.yml" "$ignore_src/dot_local/bin/executable_example"
+HOME="$ignore_home" "$chezmoi_bin" --source "$ignore_src" --destination "$ignore_home" \
+    --config "$backup_config" --persistent-state "$tmpdir/ignore.db" managed --include=files,dirs > "$logdir/managed"
+grep -Fxq '.local/bin/example' "$logdir/managed"
+if grep -E '(__pycache__|\.pyc$|test-new\.sh|\.github|\.gitignore)' "$logdir/managed"; then
+    echo 'repository metadata reached the managed tree' >&2
+    exit 1
+fi
 
 echo "bootstrap and installer checks passed"

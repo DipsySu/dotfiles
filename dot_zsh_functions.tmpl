@@ -118,30 +118,45 @@ except Exception:
 
 # --- 家居自动化脚本开始 ---
 
+{{- $homeSSHHost := dig "home" "ssh_host" "" . }}
+{{- $homePCIP := dig "home" "pc_ip" "" . }}
+{{- $homeTailscalePath := dig "home" "tailscale_path" "" . }}
+{{- $homeHostPattern := "^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?(?:[A-Za-z0-9][A-Za-z0-9._-]*|[0-9A-Fa-f:.]+|\\[[0-9A-Fa-f:.]+\\])$" }}
+{{- $homePCPattern := "^(?:[A-Za-z0-9][A-Za-z0-9._-]*|[0-9A-Fa-f:.]+|\\[[0-9A-Fa-f:.]+\\])$" }}
+{{- if and $homeSSHHost (not (regexMatch $homeHostPattern $homeSSHHost)) }}
+{{- fail (printf "home.ssh_host %q must be an SSH alias, user@host, IPv4, or IPv6 address" $homeSSHHost) }}
+{{- end }}
+{{- if and $homePCIP (not (regexMatch $homePCPattern $homePCIP)) }}
+{{- fail (printf "home.pc_ip %q must be a host alias, IPv4, or IPv6 address" $homePCIP) }}
+{{- end }}
+
 # Tailscale CLI path. Leave home.tailscale_path empty to auto-detect across
 # WSL, macOS Intel, and Apple Silicon machines.
-{{- if .home.tailscale_path }}
-export TAILSCALE_EXE="{{ .home.tailscale_path }}"
+{{- if $homeTailscalePath }}
+export TAILSCALE_EXE={{ $homeTailscalePath | replace "'" "'\\''" | squote }}
 {{- else }}
-for ts_path in \
-    "/Applications/Tailscale.app/Contents/MacOS/Tailscale" \
-    "/mnt/c/Program Files/Tailscale/tailscale.exe" \
-    "/opt/homebrew/bin/tailscale" \
-    "/usr/local/bin/tailscale" \
-    "/usr/bin/tailscale"
-do
-    if [ -f "$ts_path" ]; then
-        export TAILSCALE_EXE="$ts_path"
-        break
-    fi
-done
+function () {
+    local ts_path
+    for ts_path in \
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale" \
+        "/mnt/c/Program Files/Tailscale/tailscale.exe" \
+        "/opt/homebrew/bin/tailscale" \
+        "/usr/local/bin/tailscale" \
+        "/usr/bin/tailscale"
+    do
+        if [[ -f "$ts_path" && -x "$ts_path" ]]; then
+            export TAILSCALE_EXE="$ts_path"
+            break
+        fi
+    done
+}
 {{- end }}
 
 # 内部私有函数：检查并确保 Tailscale 已连接
 _ensure_tailscale() {
     echo "--- 检查 Tailscale 状态 ---"
 
-    if [ -z "$TAILSCALE_EXE" ] || [ ! -x "$TAILSCALE_EXE" ]; then
+    if [ -z "${TAILSCALE_EXE:-}" ] || [ ! -x "$TAILSCALE_EXE" ]; then
         echo "❌ [Error] 未找到 Tailscale CLI。"
         return 1
     fi
@@ -183,54 +198,41 @@ _ensure_tailscale() {
 
 # 1. 唤醒命令
 wake_home() {
-    echo "--- 远程唤醒流程开始 [$(date '+%H:%M:%S')] ---"
-    
-    # 1. 检查网络
-    if _ensure_tailscale; then
-        echo "   [$(date '+%H:%M:%S')] 🔗 网络就绪，准备发起 SSH 请求..."
-        
-        # 2. 执行唤醒 (增加 -q 减少无用提示，增加 -t 强制分配终端以实时回显)
-        # 注意：这里我们直接调用 ssh，它会实时显示远程脚本里的 echo 内容
-        ssh -t {{ .home.ssh_host }} "/root/wake_pc.sh"
-        
-        # 3. 唤醒后的自动检测 (新增功能：自动帮你 Ping)
-        echo "   [$(date '+%H:%M:%S')] ⏱️ 脚本执行完毕，开始持续探测电脑状态..."
-        echo "   (按 Ctrl+C 可以提前结束探测)"
-        
-        # 尝试 Ping 你的电脑 IP，成功则退出
-        # 逻辑：在 iStoreOS 上代为 ping 电脑
-        ssh {{ .home.ssh_host }} "ping -c 10 -i 1 {{ .home.pc_ip }}" | grep --line-buffered "from"
-        
-        echo "--- 唤醒流程结束 [$(date '+%H:%M:%S')] ---"
-    fi
+    _ensure_tailscale || return $?
+    echo "正在通过 iStoreOS 发送唤醒指令..."
+    ssh -t {{ $homeSSHHost | squote }} "/root/wake_pc.sh" || return $?
+
+    echo "正在检查电脑是否上线，按 Ctrl+C 可提前结束探测。"
+    ssh {{ $homeSSHHost | squote }} "ping -c 10 -i 1 {{ $homePCIP | squote }}" | grep --line-buffered "from"
+    local ssh_status=${pipestatus[1]} grep_status=${pipestatus[2]}
+    (( ssh_status == 0 )) || return "$ssh_status"
+    (( grep_status == 0 )) || return "$grep_status"
+    echo "--- 唤醒流程结束 [$(date '+%H:%M:%S')] ---"
 }
 
 # 2. 纯 SSH 命令
 ssh_istore() {
-    if _ensure_tailscale; then
-        echo "正在连接 iStoreOS 终端..."
-        ssh {{ .home.ssh_host }}
-    fi
+    _ensure_tailscale || return $?
+    echo "正在连接 iStoreOS 终端..."
+    ssh {{ $homeSSHHost | squote }}
 }
 
 sleep_home() {
     echo "--- 远程休眠流程开始 [$(date '+%H:%M:%S')] ---"
     # 内部检查 Tailscale 是否已由你手动开启
-    if _ensure_tailscale; then
-        echo "   [$(date '+%H:%M:%S')] 🔗 正在通过 iStoreOS 下达休眠指令..."
-        ssh -t {{ .home.ssh_host }} "/root/sleep_pc.sh"
-        echo "--- 流程结束 ---"
-    fi
+    _ensure_tailscale || return $?
+    echo "   [$(date '+%H:%M:%S')] 🔗 正在通过 iStoreOS 下达休眠指令..."
+    ssh -t {{ $homeSSHHost | squote }} "/root/sleep_pc.sh" || return $?
+    echo "--- 流程结束 ---"
 }
 
 # 查看家中心 PC 的实时硬件状态
 check_home() {
     # 确保网络连接
-    if _ensure_tailscale; then
-        echo "📊 正在从 iStoreOS 抓取 PC 实时数据..."
-        # 使用 -t 保持彩色输出，-q 隐藏 SSH 登录提示
-        ssh -t {{ .home.ssh_host }} "/root/check_pc.sh"
-    fi
+    _ensure_tailscale || return $?
+    echo "📊 正在从 iStoreOS 抓取 PC 实时数据..."
+    # 使用 -t 保持彩色输出，-q 隐藏 SSH 登录提示
+    ssh -t {{ $homeSSHHost | squote }} "/root/check_pc.sh"
 }
 
 # --- 家居自动化脚本结束 ---
@@ -247,11 +249,25 @@ if [[ -o interactive && -x "$HOME/.local/bin/agy" && ( -n "${SSH_TTY:-}" || -n "
         /usr/bin/env -u SSH_TTY -u SSH_CLIENT -u SSH_CONNECTION "$HOME/.local/bin/agy" "$@"
     }
 fi
-{{ end -}}
 
 # =================================================================
 # macOS 系统诊断函数
 # =================================================================
+
+# Headerless ps columns: user, PID, CPU %, memory %, RSS (KiB), command.
+# Sort on the raw values before rounding RSS for display.
+_mac_processes_by() {
+    local sort_field="$1"
+    local -x LC_ALL=C
+    ps -axo user=,pid=,pcpu=,pmem=,rss=,comm= \
+        | awk 'NF >= 6 {
+            command = $0
+            for (i = 1; i <= 5; i++) sub(/^[[:space:]]*[^[:space:]]+/, "", command)
+            sub(/^[[:space:]]+/, "", command)
+            printf "%s\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5, command
+        }' \
+        | sort -t $'\t' -k"${sort_field},${sort_field}"nr
+}
 
 # 综合系统状态检查
 mac_check() {
@@ -361,12 +377,14 @@ mac_check() {
 
     # CPU 占用最高的进程
     echo -e "\033[1;33m🔥 CPU 占用最高的 5 个进程\033[0m"
-    ps aux | sort -rk 3 | head -6 | awk 'NR==1 {print "   PID    %CPU   %MEM   PROCESS"} NR>1 {printf "   %-6s %-5s %-5s %s\n", $2, $3, $4, $11}'
+    echo "   PID    %CPU   %MEM   PROCESS"
+    _mac_processes_by 3 | head -5 | awk -F '\t' '{printf "   %-6s %-5s %-5s %s\n", $2, $3, $4, $6}'
     echo ""
 
     # 内存占用最高的进程
     echo -e "\033[1;33m💧 内存占用最高的 5 个进程\033[0m"
-    ps aux | sort -rk 4 | head -6 | awk 'NR==1 {print "   PID    %CPU   %MEM   PROCESS"} NR>1 {printf "   %-6s %-5s %-5s %s\n", $2, $3, $4, $11}'
+    echo "   PID    %CPU   %MEM   RSS(MiB) PROCESS"
+    _mac_processes_by 5 | head -5 | awk -F '\t' '{printf "   %-6s %-5s %-5s %-8.1f %s\n", $2, $3, $4, $5 / 1024, $6}'
     echo ""
 
     # Docker 检查（如果安装）
@@ -414,7 +432,7 @@ mac_check() {
     echo -e "\033[1;36m💡 快速修复建议\033[0m"
     echo -e "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
     echo "   mac_purge    - 清理内存缓存"
-    echo "   mac_clean    - 清理系统缓存"
+    echo "   mac_clean    - 只读检查缓存和磁盘空间"
     echo "   mac_docker   - Docker 诊断和清理"
     echo "   mac_cpu      - CPU 详细分析"
     echo "   mac_mem      - 内存详细分析"
@@ -439,7 +457,11 @@ mac_cpu() {
     echo ""
 
     echo -e "\033[1;33m所有用户的 CPU 占用\033[0m"
-    ps aux | awk '{cpu[$1]+=$3} END {for (i in cpu) if (cpu[i]>0.1) printf "   %-15s %.1f%%\n", i, cpu[i]}' | sort -rk 2
+    local -x LC_ALL=C
+    ps -axo user=,pcpu= \
+        | awk 'NF >= 2 {cpu[$1]+=$2} END {for (i in cpu) if (cpu[i]>0.1) printf "%s\t%.1f\n", i, cpu[i]}' \
+        | sort -t $'\t' -k2,2nr \
+        | awk -F '\t' '{printf "   %-15s %s%%\n", $1, $2}'
     echo ""
 }
 
@@ -459,7 +481,8 @@ mac_mem() {
     echo ""
 
     echo -e "\033[1;33m内存占用最高的 15 个进程\033[0m"
-    ps aux | sort -rk 4 | head -16 | awk 'NR==1 {print "   PID    %CPU   %MEM   RSS(kB)   PROCESS"} NR>1 {printf "   %-6s %-5s %-5s %-8s %s\n", $2, $3, $4, $6/1024, $11}'
+    echo "   PID    %CPU   %MEM   RSS(MiB) PROCESS"
+    _mac_processes_by 5 | head -15 | awk -F '\t' '{printf "   %-6s %-5s %-5s %-8.1f %s\n", $2, $3, $4, $5 / 1024, $6}'
     echo ""
 
     # 检查是否有内存泄漏嫌疑的进程
@@ -537,14 +560,12 @@ mac_purge() {
     echo ""
 
     # purge 需要 root；sudo 会自动提示密码。
-    sudo purge
-
-    echo ""
-    echo -e "\033[1;32m✅ 内存缓存已清理\033[0m"
-    echo ""
+    sudo purge || return $?
 
     # 显示清理后的内存状态
-    memory_pressure
+    memory_pressure || return $?
+    echo ""
+    echo -e "\033[1;32m✅ 内存缓存已清理\033[0m"
     echo ""
 }
 
@@ -603,12 +624,12 @@ mac_monitor() {
 
         # CPU 占用 Top 5
         echo -e "\033[1;33m🔥 CPU Top 5:\033[0m"
-        ps aux | sort -rk 3 | head -6 | awk 'NR>1 {printf "   %-5s %-5s %s\n", $3"%", $4"%", $11}'
+        _mac_processes_by 3 | head -5 | awk -F '\t' '{printf "   %-5s %-5s %s\n", $3"%", $4"%", $6}'
         echo ""
 
         # 内存占用 Top 5
         echo -e "\033[1;33m💧 内存 Top 5:\033[0m"
-        ps aux | sort -rk 4 | head -6 | awk 'NR>1 {printf "   %-5s %-5s %s\n", $3"%", $4"%", $11}'
+        _mac_processes_by 5 | head -5 | awk -F '\t' '{printf "   %-5s %-8.1f MiB %s\n", $4"%", $5 / 1024, $6}'
         echo ""
 
         # Docker 状态
@@ -620,6 +641,8 @@ mac_monitor() {
         sleep 3
     done
 }
+
+{{ end -}}
 
 function gpullall() {
     # 并行 pull (同时跑 4 个)，避免 N 个仓库串行等网络
@@ -636,6 +659,9 @@ function gpullall() {
         ' sh
 }
 function gscan() {
+    setopt localoptions nullglob
+    local d repo_name branch status_output status_icon status_color
+    local failed=0
     echo ""
     # 打印表头
     printf "\033[1;30m%-35s %-25s %s\033[0m\n" "📦 REPOSITORY" "🌿 BRANCH" "📊 STATUS"
@@ -644,15 +670,22 @@ function gscan() {
     # 遍历当前目录下所有子文件夹
     for d in ./*/; do
         # 只要是 git 仓库
-        if [ -d "$d/.git" ]; then
+        if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then
             repo_name=$(basename "$d")
 
             # 获取当前分支名
-            branch=$(git -C "$d" branch --show-current)
+            if ! branch=$(git -C "$d" branch --show-current 2>/dev/null); then
+                branch="Unknown"
+                failed=1
+            fi
 
             # 获取当前状态 (是否有未提交的修改)
             # --porcelain 输出空字符串表示干净，否则表示有修改
-            if [ -z "$(git -C "$d" status --porcelain)" ]; then
+            if ! status_output=$(git -C "$d" status --porcelain 2>/dev/null); then
+                status_icon="❓ Unknown"
+                status_color="\033[33m" # 黄色
+                failed=1
+            elif [ -z "$status_output" ]; then
                 status_icon="✅ Clean"
                 status_color="\033[32m" # 绿色
             else
@@ -666,6 +699,7 @@ function gscan() {
         fi
     done
     echo ""
+    return "$failed"
 }
 
 # 依次升级 agy、Claude Code、Codex、Grok。某一个失败不打断后面的。

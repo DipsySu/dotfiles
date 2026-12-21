@@ -36,6 +36,7 @@ make_executable "$fixture_home/.local/bin/claude" native-claude
 make_executable "$fixture_home/.local/bin/agy" native-agy
 make_executable "$fixture_home/.grok/bin/grok" native-grok
 make_executable "$fixture_home/venv/bin/venv-tool" venv-tool
+make_executable "$fixture_home/venv/bin/codex" venv-codex
 
 mise_data="$tmpdir/mise-data"
 xdg_data="$tmpdir/xdg-data"
@@ -56,15 +57,15 @@ stderr_file="$tmpdir/stderr"
 if ! env -u MISE_SHIMS_DIR -u XDG_DATA_HOME \
     HOME="$fixture_home" ZDOTDIR="$zdotdir" MISE_DATA_DIR="$mise_data" \
     TEST_MISSING_PATH="$tmpdir/missing custom" \
-    PATH="$fixture_home/venv/bin:$tmpdir/missing custom:/usr/bin:/bin:/usr/sbin:/sbin" \
+    VIRTUAL_ENV="$fixture_home/venv" PATH="$fixture_home/venv/bin:$tmpdir/missing custom:/usr/bin:/bin:/usr/sbin:/sbin" \
     zsh -ec '
-        [[ "$(codex)" == native-codex ]]
+        [[ "$(codex)" == venv-codex ]]
         [[ "$(claude)" == native-claude ]]
         [[ "$(agy)" == native-agy ]]
         [[ "$(grok)" == native-grok ]]
         [[ "$(go)" == mise-go && "$(java)" == mise-java && "$(node)" == mise-node ]]
         [[ "$(venv-tool)" == venv-tool ]]
-        [[ "$path[1]" == "$HOME/.local/bin" && "$path[2]" == "$HOME/.grok/bin" ]]
+        [[ "$path[1]" == "$VIRTUAL_ENV/bin" && "$path[2]" == "$HOME/.local/bin" && "$path[3]" == "$HOME/.grok/bin" ]]
         [[ "${path[(I)$HOME/venv/bin]}" -lt "${path[(I)$MISE_DATA_DIR/shims]}" ]]
         [[ "${path[(I)$TEST_MISSING_PATH]}" -gt 0 ]]
     ' >"$stdout_file" 2>"$stderr_file"; then
@@ -76,7 +77,7 @@ fi
 # Re-sourcing .zshenv must not add duplicates or lose a custom inherited path.
 env -u MISE_SHIMS_DIR -u XDG_DATA_HOME \
     HOME="$fixture_home" ZDOTDIR="$zdotdir" MISE_DATA_DIR="$mise_data" \
-    PATH="$fixture_home/venv/bin:/usr/bin:/bin" zsh -ec '
+    VIRTUAL_ENV="$fixture_home/venv" PATH="$fixture_home/venv/bin:/usr/bin:/bin" zsh -ec '
         before=("${path[@]}")
         source "$ZDOTDIR/.zshenv"
         typeset -A seen
@@ -88,7 +89,7 @@ env -u MISE_SHIMS_DIR -u XDG_DATA_HOME \
         for (( i = 1; i <= $#before; ++i )); do
             [[ "${path[i]}" == "${before[i]}" ]] || exit 1
         done
-        [[ "${path[(I)$HOME/venv/bin]}" -lt "${path[(I)$MISE_DATA_DIR/shims]}" ]]
+        [[ "$path[1]" == "$VIRTUAL_ENV/bin" && "${path[(I)$HOME/venv/bin]}" -lt "${path[(I)$MISE_DATA_DIR/shims]}" ]]
     ' || fail "re-sourcing .zshenv was not idempotent"
 
 # Explicit MISE_SHIMS_DIR wins, then MISE_DATA_DIR, then XDG_DATA_HOME.
@@ -128,5 +129,20 @@ env -u MISE_DATA_DIR -u XDG_DATA_HOME \
     HOME="$empty_home" ZDOTDIR="$empty_zdotdir" MISE_SHIMS_DIR="$tmpdir/not-present" \
     PATH="/usr/bin:/bin" zsh -ec ':' >"$stdout_file" 2>"$stderr_file" || fail "missing optional directories broke startup"
 [[ ! -s "$stdout_file" && ! -s "$stderr_file" ]] || fail "missing-directory startup produced output"
+
+# Interactive hooks may run after mise has rewritten PATH.  They must restore
+# an explicitly activated virtualenv ahead of native CLIs, with native CLIs
+# still ahead of mise shims.
+HOME="$fixture_home" VIRTUAL_ENV="$fixture_home/venv" MISE_DATA_DIR="$mise_data" \
+    SOURCE_DIR="$source_dir" PATH="$mise_data/shims:$fixture_home/venv/bin:$fixture_home/.local/bin:/usr/bin:/bin" \
+    zsh -efc '
+        source "$SOURCE_DIR/dot_zsh/ai-tools.zsh"
+        [[ "$path[1]" == "$VIRTUAL_ENV/bin" && "$path[2]" == "$HOME/.local/bin" ]]
+        path=("$MISE_DATA_DIR/shims" "$VIRTUAL_ENV/bin" "$HOME/.local/bin" /usr/bin /bin)
+        _ai_tools_prefer_native_bin
+        [[ "$path[1]" == "$VIRTUAL_ENV/bin" && "$path[2]" == "$HOME/.local/bin" ]]
+        [[ "${path[(I)$HOME/.local/bin]}" -lt "${path[(I)$MISE_DATA_DIR/shims]}" ]]
+        [[ "$(codex)" == venv-codex && "$(go)" == mise-go ]]
+    ' || fail "interactive AI CLI hook did not restore PATH priority"
 
 echo "SSH non-interactive PATH checks passed."

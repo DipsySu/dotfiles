@@ -23,6 +23,7 @@ perl -0pi -e 's/nas_ssh: ""/nas_ssh: "legacy-nas"/; s/nas_nfs: ""/nas_nfs: "lega
 cat >> "$config_file" <<'EOF'
   enable_android: true
   bootstrap_packages: true
+  ai_clis: ["grok"]
   disabled_mise_tools:
     - rust
   extra_mise_tools:
@@ -96,6 +97,7 @@ mkdir -p "$fixture_home/.config/chezmoi"
 cat > "$fixture_home/.config/chezmoi/local.toml" <<'EOF'
 enable_android = false
 bootstrap_packages = false
+ai_clis = ["codex", "agy"]
 disabled_mise_tools = []
 [extra_mise_tools]
 "npm:@google/gemini-cli" = "latest"
@@ -117,7 +119,11 @@ HOME="$fixture_home" chezmoi --source "$source_dir" --config "$tmpdir/initialize
     execute-template --file "$source_dir/.chezmoiignore" > "$tmpdir/ignore-override"
 HOME="$fixture_home" chezmoi --source "$source_dir" --config "$tmpdir/initialized.toml" \
     execute-template --file "$source_dir/run_once_install-packages.sh.tmpl" > "$tmpdir/install-override.sh"
+HOME="$fixture_home" chezmoi --source "$source_dir" --config "$tmpdir/initialized.toml" \
+    execute-template --file "$source_dir/run_after_ensure-ai-clis.sh.tmpl" > "$tmpdir/ensure-ai-clis-override.sh"
 bash -n "$tmpdir/install-override.sh"
+bash -n "$tmpdir/ensure-ai-clis-override.sh"
+grep -Fxq 'AI_CLI_SELECTION="codex,agy"' "$tmpdir/ensure-ai-clis-override.sh"
 grep -qx '.zsh/android.zsh' "$tmpdir/ignore-override"
 {
     python3 - "$tmpdir/initialized.toml" "$tmpdir/mise-override.toml" <<'PY'
@@ -127,6 +133,7 @@ with open(sys.argv[1], 'rb') as f:
 extra = {'npm:@google/gemini-cli': 'latest'}
 assert config['data']['enable_android'] is False
 assert config['data']['bootstrap_packages'] is False
+assert config['data']['ai_clis'] == ['codex', 'agy']
 assert config['data'].get('disabled_mise_tools', []) == []
 assert config['data']['extra_mise_tools'] == extra
 assert 'npm:obsolete-tool' not in config['data']['extra_mise_tools']
@@ -148,18 +155,41 @@ PY
 fixture_empty_home="$tmpdir/home-empty"
 mkdir -p "$fixture_empty_home/.config/chezmoi"
 cat > "$fixture_empty_home/.config/chezmoi/local.toml" <<'EOF'
+ai_clis = []
 [extra_mise_tools]
 EOF
 HOME="$fixture_empty_home" chezmoi --source "$source_dir" --config "$config_file" \
     execute-template --init --file "$source_dir/.chezmoi.toml.tmpl" > "$tmpdir/initialized-empty-extra.toml"
+HOME="$fixture_empty_home" chezmoi --source "$source_dir" --config "$tmpdir/initialized-empty-extra.toml" \
+    execute-template --file "$source_dir/run_after_ensure-ai-clis.sh.tmpl" > "$tmpdir/ensure-ai-clis-empty.sh"
+bash -n "$tmpdir/ensure-ai-clis-empty.sh"
+grep -Fxq 'AI_CLI_SELECTION=""' "$tmpdir/ensure-ai-clis-empty.sh"
+mkdir -p "$tmpdir/empty-bin"
+printf '%s\n' '#!/bin/bash' 'exit 99' > "$tmpdir/empty-bin/curl"
+chmod +x "$tmpdir/empty-bin/curl"
+HOME="$fixture_empty_home" PATH="$tmpdir/empty-bin:$PATH" /bin/bash "$tmpdir/ensure-ai-clis-empty.sh"
 {
     python3 - "$tmpdir/initialized-empty-extra.toml" <<'PY'
 import sys, tomllib
 with open(sys.argv[1], 'rb') as f:
     config = tomllib.load(f)
 assert 'extra_mise_tools' not in config['data']
+assert config['data']['ai_clis'] == []
 PY
 }
+
+# Validate local selections while generating the config, before a comma can be
+# serialized into the helper's shell-safe list.
+for invalid_ai_clis in 'ai_clis = ["codex,grok"]' 'ai_clis = [1]'; do
+    invalid_home="$tmpdir/home-invalid-ai-clis-$RANDOM"
+    mkdir -p "$invalid_home/.config/chezmoi"
+    printf '%s\n' "$invalid_ai_clis" > "$invalid_home/.config/chezmoi/local.toml"
+    if HOME="$invalid_home" chezmoi --source "$source_dir" --config "$config_file" \
+        execute-template --init --file "$source_dir/.chezmoi.toml.tmpl" > "$tmpdir/invalid-ai-clis.out" 2>&1; then
+        echo "invalid ai_clis unexpectedly rendered: $invalid_ai_clis" >&2
+        exit 1
+    fi
+done
 
 bash "$source_dir/test-ai-clis.sh"
 bash "$source_dir/test-ssh-path.sh"

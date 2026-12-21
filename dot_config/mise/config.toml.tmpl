@@ -28,7 +28,9 @@ rust = {{ get .versions "rust" | default "1.85.0" | quote }}
 {{- if has $tool $fixedTools }}
 {{- fail (printf "extra_mise_tools must not override fixed tool %q" $tool) }}
 {{- end }}
+{{- if not (has $tool $disabledMiseTools) }}
 {{ $tool | quote }} = {{ index $extraMiseTools $tool | quote }}
+{{- end }}
 {{- end }}
 # Codex / Claude Code / Antigravity / Grok 使用官方独立安装器。
 # 其他 CLI 可通过 data.extra_mise_tools 由 mise 管理。
@@ -36,9 +38,10 @@ rust = {{ get .versions "rust" | default "1.85.0" | quote }}
 [settings]
 # 开启实验性功能 (有助于解决一些 Python/Node 路径问题)
 experimental = true
-{{- $misePath := lookPath "mise" }}
+{{- $brewMise := ternary "/opt/homebrew/bin/mise" "/home/linuxbrew/.linuxbrew/bin/mise" (eq .chezmoi.os "darwin") }}
+{{- $misePath := or (lookPath "mise") (lookPath (joinPath .chezmoi.homeDir ".local/bin/mise")) (lookPath $brewMise) (lookPath "/usr/local/bin/mise") }}
 {{- if $misePath }}
-{{- $miseVersionOutput := output "env" "MISE_NO_CONFIG=1" "MISE_OFFLINE=1" $misePath "--version" }}
+{{- $miseVersionOutput := output "/usr/bin/env" "MISE_NO_CONFIG=1" "MISE_OFFLINE=1" $misePath "--version" }}
 {{- $miseVersion := regexFind "[0-9]+\\.[0-9]+\\.[0-9]+" $miseVersionOutput }}
 {{- if not $miseVersion }}
 {{- fail (printf "cannot parse mise version from %q; refusing to render an unsafe upgrade policy" $miseVersionOutput) }}

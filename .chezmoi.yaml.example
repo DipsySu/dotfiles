@@ -1,13 +1,12 @@
-# Example Chezmoi Configuration
-# Copy this file to .chezmoi.yaml and customize your values
-# This file provides default values without prompts.
-# 真实的私有值放 ~/.config/chezmoi/local.toml（不进仓库），结构与下面 data 一致。
+# 测试夹具。测试脚本复制为临时 YAML，配合 chezmoi --config 使用。
+# 实际安装请参考 local.toml.example，在 ~/.config/chezmoi/local.toml 中配置。
+# chezmoi init 通过 .chezmoi.toml.tmpl 生成本机配置。
 
 data:
   # Git Configuration
   name: "Your Name"
   email: "your.email@example.com"
-  
+
   # Development Tools Versions
   versions:
     go: "latest"
@@ -15,7 +14,8 @@ data:
     node: "lts"
     python: "3.11"
     flutter: "3.35.3"
-  
+    rust: "1.85.0"
+
   # AWS Configuration
   aws:
     codeartifact_domain: "example-domain"
@@ -26,7 +26,7 @@ data:
       - name: "aws-artifacts"
         region: "eu-west-1"
         codeartifact: true
-  
+
   # Home Automation (Tailscale & SSH)
   home:
     tailscale_path: ""  # blank = auto-detect WSL/macOS/Linux path
@@ -36,7 +36,7 @@ data:
     nas_nfs: ""            # host:/export，留空则不生成 mountnas 别名
   wsl:
     win_home: ""           # WSL 填 /mnt/c/Users/<name>，macOS 留空
-  
+
   # Shell Configuration
   shell:
     enable_starship: true

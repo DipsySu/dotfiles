@@ -2,19 +2,13 @@ README.md
 TIPS.md
 local.toml.example
 quick-install.sh
-test-chezmoi.sh
-test-ai-clis.sh
-test-bootstrap.sh
-test-git-shell.sh
-test-shell-functions.sh
-test-ssh-path.sh
-test-yazi.sh
-test-platforms.sh
-test-mise-compat.sh
+test-*.sh
 scripts/
 .vscode/
-code run_once_after_cleanup-dock.sh.tmpl
-code run_once_after_cleanup-dock.sh
+.github/
+**/__pycache__/
+**/*.py[cod]
+**/.DS_Store
 {{- if and (hasKey . "enable_android") (not .enable_android) }}
 .zsh/android.zsh
 {{- end }}

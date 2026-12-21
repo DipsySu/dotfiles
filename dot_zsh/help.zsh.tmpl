@@ -19,6 +19,7 @@ myhelp() {
     print -P "${C_TITLE} 🧰 Dipsy 的命令速查 (myhelp <关键词> 可过滤)${C_R}"
     print -P "${C_TITLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_R}"
     print -P ""
+{{- if eq .chezmoi.os "darwin" }}
     print -P "${C_GROUP}🖥️  macOS 系统诊断${C_R}"
     print -P "  ${C_CMD}mac_check${C_R}     ${C_DESC}— 综合体检：CPU/内存/磁盘/Docker/Swap/散热${C_R}"
     print -P "  ${C_CMD}mac_cpu${C_R}       ${C_DESC}— CPU 详细分析（top + 用户聚合）${C_R}"
@@ -28,6 +29,7 @@ myhelp() {
     print -P "  ${C_CMD}mac_clean${C_R}     ${C_DESC}— 只读预览缓存占用、快照和 Docker 空间，不删除数据${C_R}"
     print -P "  ${C_CMD}mac_monitor${C_R}   ${C_DESC}— 实时监控大屏 (Ctrl+C 退出)${C_R}"
     print -P ""
+{{- end }}
 {{- $profiles := dig "aws" "profiles" (list) . }}
 {{- if $profiles }}
     print -P "${C_GROUP}☁️  AWS 切换${C_R}"
@@ -60,7 +62,11 @@ myhelp() {
     print -P "${C_GROUP}🌐 网络${C_R}"
     print -P "  ${C_CMD}ports${C_R}         ${C_DESC}— 列出本地监听端口${C_R}"
     print -P "  ${C_CMD}myip${C_R}          ${C_DESC}— 公网 IP${C_R}"
+{{- if eq .chezmoi.os "darwin" }}
     print -P "  ${C_CMD}localip${C_R}       ${C_DESC}— 局域网 IP (en0)${C_R}"
+{{- else }}
+    print -P "  ${C_CMD}localip${C_R}       ${C_DESC}— 局域网 IP（首个地址）${C_R}"
+{{- end }}
     print -P ""
     print -P "${C_GROUP}💻 AI 命令行工具${C_R}"
     print -P "  ${C_CMD}codexp${C_R}        ${C_DESC}— 启动 Codex，关闭审批和沙盒，仅限外部隔离环境${C_R}"
@@ -74,7 +80,12 @@ myhelp() {
     print -P "  ${C_CMD}cd <part>${C_R}     ${C_DESC}— zoxide 模糊跳转${C_R}"
     print -P "  ${C_CMD}brewup${C_R}        ${C_DESC}— update + upgrade + cleanup + doctor 一条龙${C_R}"
     print -P "  ${C_CMD}reload${C_R}        ${C_DESC}— 重新加载 ~/.zshrc${C_R}"
-    print -P "  ${C_CMD}sshnas / mountnas${C_R}  ${C_DESC}— NAS 相关${C_R}"
+{{- if .home.nas_ssh }}
+    print -P "  ${C_CMD}sshnas${C_R}        ${C_DESC}— SSH 连接 NAS${C_R}"
+{{- end }}
+{{- if .home.nas_nfs }}
+    print -P "  ${C_CMD}mountnas${C_R}      ${C_DESC}— 挂载 NAS NFS 存储${C_R}"
+{{- end }}
     print -P ""
     print -P "${C_GROUP}⌨️  fzf 交互快捷键${C_R}"
     print -P "  ${C_CMD}Ctrl+T${C_R}        ${C_DESC}— 选文件 (fd + bat 预览)${C_R}"
@@ -86,7 +97,11 @@ myhelp() {
     print -P "                ${C_DESC}— 进目录自动加载 / 离开自动卸载${C_R}"
     print -P ""
     print -P "${C_TITLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_R}"
+{{- if eq .chezmoi.os "darwin" }}
     print -P "${C_DESC} 提示: ${C_CMD}myhelp git${C_DESC} / ${C_CMD}myhelp mac${C_DESC} / ${C_CMD}myhelp docker${C_DESC} 可过滤${C_R}"
+{{- else }}
+    print -P "${C_DESC} 提示: ${C_CMD}myhelp git${C_DESC} / ${C_CMD}myhelp docker${C_DESC} 可过滤${C_R}"
+{{- end }}
     print -P "${C_TITLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_R}"
     print -P ""
 }

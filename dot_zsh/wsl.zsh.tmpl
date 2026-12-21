@@ -23,6 +23,6 @@ proxy_off() {
 
 {{- if .wsl.win_home }}
 # claude-obsidian：Obsidian vault 在 Windows 侧
-export CLAUDE_OBSIDIAN_VAULT="{{ .wsl.win_home }}/Documents/Obsidian Vault"
+export CLAUDE_OBSIDIAN_VAULT={{ printf "%s/Documents/Obsidian Vault" .wsl.win_home | replace "'" "'\\''" | squote }}
 {{- end }}
 {{- end }}

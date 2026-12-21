@@ -27,12 +27,23 @@ backup_one() {
 
     [ -e "$source_path" ] || [ -L "$source_path" ] || return 0
     mkdir -p -m 700 "$(dirname "$destination_path")"
-    cp -pPR "$source_path" "$destination_path"
+    if [ -L "$source_path" ]; then
+        cp -pP "$source_path" "$destination_path"
+    elif [ -f "$source_path" ]; then
+        cp -p "$source_path" "$destination_path"
+    elif [ -d "$source_path" ]; then
+        echo "[ERROR] refusing to recursively back up directory at managed file path: $relative_path" >&2
+        return 1
+    else
+        echo "[ERROR] refusing to back up unsupported file type: $relative_path" >&2
+        return 1
+    fi
 }
 
 # Keep this allowlist small: do not copy runtime installations, caches, or
 # application data into a pre-apply backup.
 for config_path in \
+    .Brewfile \
     .zshrc \
     .zprofile \
     .zshenv \
@@ -41,6 +52,11 @@ for config_path in \
     .zsh/local.zsh \
     .zsh/help.zsh \
     .zsh/wsl.zsh \
+    .zsh/ai-tools.zsh \
+    .zsh/android.zsh \
+    .zsh/grok-proxy.zsh \
+    .zsh/jetbrains.zsh \
+    .zsh/yazi.zsh \
     .gitconfig \
     .gitconfig.local \
     .zshrc.local \
@@ -48,7 +64,20 @@ for config_path in \
     .config/git/config \
     .config/mise/config.toml \
     .config/starship.toml \
-    .config/yazi/package.toml; do
+    .config/yazi/init.lua \
+    .config/yazi/keymap.toml \
+    .config/yazi/package.toml \
+    .config/yazi/theme.toml \
+    .config/yazi/yazi.toml \
+    .config/yazi/scripts/clip.sh \
+    .config/yazi/scripts/wps.sh \
+    .config/yazi/flavors/codex-night.yazi/README.md \
+    .config/yazi/flavors/codex-night.yazi/flavor.toml \
+    .config/yazi/flavors/codex-night.yazi/tmtheme.xml \
+    .config/yazi/flavors/codex-night.yazi/LICENSE-tmtheme \
+    .local/bin/wake \
+    .local/bin/stop \
+    .local/bin/rundesk; do
     backup_one "$config_path"
 done
 

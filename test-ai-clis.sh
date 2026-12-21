@@ -3,6 +3,7 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 helper="$script_dir/scripts/ensure-ai-clis.sh"
+unset AI_CLI_SELECTION
 fixture_root=$(mktemp -d "${TMPDIR:-/tmp}/test-ai-clis.XXXXXX")
 trap 'rm -rf "$fixture_root"' EXIT
 
@@ -65,6 +66,33 @@ EOF
 }
 
 run_helper() { HOME="$1/home" FIXTURE_LOG="$1/curl.log" PATH="$1/bin:$PATH" /bin/bash "$helper"; }
+run_helper_selection() { HOME="$1/home" FIXTURE_LOG="$1/curl.log" PATH="$1/bin:$PATH" AI_CLI_SELECTION="$2" /bin/bash "$helper"; }
+
+# A generated subset must only touch its requested tool.  In particular,
+# disabling Grok must not create or repair any of its links.
+case0="$fixture_root/subset"; mkdir -p "$case0/home"; make_fake_curl "$case0"
+run_helper_selection "$case0" codex
+assert_file "$case0/home/.local/bin/codex"
+[ ! -e "$case0/home/.local/bin/claude" ] || fail 'subset installed Claude'
+[ ! -e "$case0/home/.local/bin/agy" ] || fail 'subset installed AGY'
+[ ! -e "$case0/home/.grok/bin/grok" ] || fail 'subset installed Grok'
+[ ! -e "$case0/home/.local/bin/grok" ] || fail 'subset created Grok shell link'
+grep -qx 'https://chatgpt.com/codex/install.sh' "$case0/curl.log" || fail 'subset missed Codex URL'
+[ "$(grep -c '^https://' "$case0/curl.log")" = 1 ] || fail 'subset downloaded an unrequested installer'
+
+# [] is a no-op: it must not even create the native CLI directories.
+case0b="$fixture_root/empty"; mkdir -p "$case0b/home"; make_fake_curl "$case0b"
+run_helper_selection "$case0b" ''
+[ ! -e "$case0b/home/.local" ] || fail 'empty selection created local CLI directory'
+[ ! -e "$case0b/home/.grok" ] || fail 'empty selection created Grok directory'
+[ ! -s "$case0b/curl.log" ] || fail 'empty selection downloaded an installer'
+
+# Invalid names fail before preparing directories or downloading installers.
+case0c="$fixture_root/invalid"; mkdir -p "$case0c/home"; make_fake_curl "$case0c"
+if run_helper_selection "$case0c" codex,unknown > "$case0c/output" 2>&1; then fail 'unknown selection returned success'; fi
+grep -q 'Unknown AI CLI requested: unknown' "$case0c/output" || fail 'unknown selection lacked a clear error'
+[ ! -e "$case0c/home/.local" ] || fail 'unknown selection created local CLI directory'
+[ ! -s "$case0c/curl.log" ] || fail 'unknown selection downloaded an installer'
 
 # Existing native entries win over a stale mise shim; only missing shell links repair.
 case1="$fixture_root/existing"; mkdir -p "$case1/home/.local/bin" "$case1/home/.grok/bin" "$case1/mise"
@@ -105,6 +133,27 @@ for link in "$case1c/home/.grok/bin/agent" "$case1c/home/.local/bin/grok" "$case
     [ "$(readlink "$link")" = "$case1c/home/custom-agent" ] || fail "overwrote usable user entry $link"
 done
 [ ! -s "$case1c/curl.log" ] || fail 'usable user entries downloaded an installer'
+
+# If grok is absent, do not let its vendor installer replace a user-owned
+# agent entry in the same directory.
+case1d="$fixture_root/grok-missing-user-agent"; mkdir -p "$case1d/home/.local/bin" "$case1d/home/.grok/bin"
+make_fake_curl "$case1d"
+for x in codex claude agy; do printf '#!/bin/bash\n' > "$case1d/home/.local/bin/$x"; chmod +x "$case1d/home/.local/bin/$x"; done
+printf '#!/bin/bash\nexit 0\n' > "$case1d/home/.grok/bin/agent"; chmod +x "$case1d/home/.grok/bin/agent"
+cp "$case1d/home/.grok/bin/agent" "$case1d/original-agent"
+if run_helper "$case1d"; then fail 'missing Grok with user agent returned success'; fi
+[ ! -e "$case1d/home/.grok/bin/grok" ] || fail 'Grok installer ran despite user agent conflict'
+assert_same "$case1d/original-agent" "$case1d/home/.grok/bin/agent"
+[ ! -s "$case1d/curl.log" ] || fail 'Grok conflict downloaded an installer'
+
+# Directories are neither executable entries nor safe installer destinations.
+case1e="$fixture_root/directory-entry"; mkdir -p "$case1e/home/.local/bin/codex" "$case1e/home/.grok/bin"
+make_fake_curl "$case1e"
+for x in claude agy; do printf '#!/bin/bash\n' > "$case1e/home/.local/bin/$x"; chmod +x "$case1e/home/.local/bin/$x"; done
+printf '#!/bin/bash\n' > "$case1e/home/.grok/bin/grok"; chmod +x "$case1e/home/.grok/bin/grok"
+if run_helper "$case1e"; then fail 'directory entry returned success'; fi
+[ -d "$case1e/home/.local/bin/codex" ] || fail 'directory entry was modified'
+[ ! -s "$case1e/curl.log" ] || fail 'directory entry downloaded an installer'
 
 # Missing tools use only the documented URLs, protect profiles/settings, and create entries.
 case2="$fixture_root/missing"; mkdir -p "$case2/home/.claude"

@@ -1,9 +1,11 @@
 #!/usr/bin/python3 -I
 """Keep a Mac available over SSH without changing permanent energy settings."""
+from contextlib import contextmanager
 import ctypes as ct
 import fcntl
 import os
 from pathlib import Path
+import plistlib
 import re
 import signal
 import subprocess as sp
@@ -16,6 +18,9 @@ SECONDS = 7200
 ROOT = Path.home() / ".local/state/air-wake"
 ORIGINAL = ROOT / "brightness"
 READY = ROOT / "ready"
+DEADLINE = ROOT / "deadline"
+DOMAIN = f"gui/{os.getuid()}"
+TARGET = f"{DOMAIN}/{LABEL}"
 SCRIPT = Path(__file__).resolve()
 LAUNCHCTL = "/bin/launchctl"
 CAFFEINATE = "/usr/bin/caffeinate"
@@ -58,62 +63,96 @@ def save(path, value):
 
 
 def restore():
-    if ORIGINAL.exists():
+    """Return a warning if the panel is unavailable. Keep the backup for retry."""
+    if not ORIGINAL.exists():
+        return ""
+    try:
         Backlight().set(float(ORIGINAL.read_text()))
-        ORIGINAL.unlink()
+    except (OSError, AttributeError, RuntimeError) as exc:
+        return f"原亮度尚未恢复（{exc}）。已保留记录，内屏可用后可再次执行 stop。"
+    ORIGINAL.unlink()
+    return ""
 
 
-def keep(deadline):
-    # launchd owns this process after SSH exits. Exit normally even on setup
-    # failure so that launchctl submit will not restart a failed dimming loop.
+@contextmanager
+def locked(name):
+    with (ROOT / name).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def remaining():
+    # Expiry and renewal must agree on who owns the last second. This lock
+    # is separate from the CLI lock, which is held while waiting for launchd.
+    with locked("timer.lock"):
+        seconds = float(DEADLINE.read_text()) - time.time()
+        if seconds <= 0:
+            DEADLINE.unlink()
+        return seconds
+
+
+def keep():
     done = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: done.set())
     signal.signal(signal.SIGINT, lambda *_: done.set())
-    seconds = int(deadline - time.time())
-    if seconds <= 0:
-        return
-    args = [CAFFEINATE, "-d", "-i", "-s", "-m", "-t", str(seconds)]
-    with sp.Popen(args) as power:
-        try:
-            for _ in range(25):
-                assertions = sp.check_output(["/usr/bin/pmset", "-g", "assertions"], text=True)
-                if re.search(rf"pid {power.pid}\(caffeinate\).*PreventUserIdleSystemSleep", assertions):
-                    break
-                if done.wait(0.1):
-                    return
-            else:
-                raise RuntimeError("未能确认系统保活")
-            sp.run([CAFFEINATE, "-u", "-t", "1"], check=True)
+    try:
+        if not DEADLINE.exists() or remaining() <= 0:
+            return
+        # Couple the assertion to this worker so a renewal never drops it
+        # and an unexpected exit cannot leave an orphaned caffeinate.
+        args = [CAFFEINATE, "-d", "-i", "-s", "-m", "-w", str(os.getpid())]
+        with sp.Popen(args) as power:
             try:
-                screen = Backlight()
-                save(ORIGINAL, screen.read())
-                screen.set(0.0)
-                message = "内屏已调至最低亮度。"
-            except (OSError, AttributeError, RuntimeError) as exc:
-                restore()
-                message = f"仅亮屏，未调暗内屏（{exc}）"
-            save(READY, message)
-            while not done.wait(max(0, min(4, deadline - time.time()))):
-                if time.time() >= deadline or power.poll() is not None:
-                    break
+                for _ in range(25):
+                    assertions = sp.check_output(["/usr/bin/pmset", "-g", "assertions"], text=True, timeout=3)
+                    if re.search(rf"pid {power.pid}\(caffeinate\).*PreventUserIdleSystemSleep", assertions):
+                        break
+                    if done.wait(0.1):
+                        return
+                else:
+                    raise RuntimeError("未能确认系统保活")
+                try:
+                    screen = Backlight()
+                    # A crashed worker may already have dimmed this screen.
+                    if not ORIGINAL.exists():
+                        save(ORIGINAL, screen.read())
+                    screen.set(0.0)
+                    message = "内屏已调至最低亮度。"
+                except (OSError, AttributeError, RuntimeError) as exc:
+                    warning = restore()
+                    message = f"仅亮屏，未调暗内屏（{exc}）。"
+                    if warning:
+                        message += "已保留原亮度记录。"
                 # Locked Macs can blank after ~10 s despite a display assertion.
-                sp.run([CAFFEINATE, "-u", "-t", "1"], check=True)
-        finally:
-            if power.poll() is None:
-                power.terminate()
-            restore()
+                first = True
+                while not done.is_set() and remaining() > 0:
+                    if power.poll() is not None:
+                        raise RuntimeError("系统保活已意外退出")
+                    sp.run([CAFFEINATE, "-u", "-t", "1"], check=True, timeout=4)
+                    if first:
+                        save(READY, message)
+                        first = False
+                    seconds = remaining()
+                    if seconds <= 0 or done.wait(min(4, seconds)):
+                        break
+            finally:
+                if power.poll() is None:
+                    power.terminate()
+    finally:
+        DEADLINE.unlink(missing_ok=True)
+        restore()
 
 
 def job():
-    result = sp.run([LAUNCHCTL, "list", LABEL], capture_output=True, text=True)
-    match = re.search(r'"PID" = (\d+);', result.stdout)
+    result = sp.run([LAUNCHCTL, "print", TARGET], capture_output=True, text=True)
+    match = re.search(r"^\s*pid = (\d+)$", result.stdout, re.M)
     return result.returncode == 0, int(match[1]) if match else None
 
 
-def clear():
+def clear(*, recover=True):
     present, pid = job()
     if present:
-        sp.run([LAUNCHCTL, "remove", LABEL], check=True)
+        sp.run([LAUNCHCTL, "bootout", TARGET], check=True)
         for _ in range(60):
             if pid:
                 try:
@@ -125,44 +164,64 @@ def clear():
             time.sleep(0.1)
         else:
             raise RuntimeError("旧的 wake 任务尚未退出，请稍后重试")
-    # Also recover after an interrupted worker, before recording a new level.
-    restore()
+    DEADLINE.unlink(missing_ok=True)
     READY.unlink(missing_ok=True)
+    return restore() if recover else ""
+
+
+def start():
+    # Keep the plist outside LaunchAgents. The job is session-only and
+    # launchd retries a crash, never a normal timeout or handled failure.
+    plist = ROOT / f"{LABEL}.plist"
+    save(plist, plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": ["/usr/bin/python3", "-I", str(SCRIPT), "_keep"],
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+    }).decode())
+    save(DEADLINE, time.time() + SECONDS)
+    sp.run([LAUNCHCTL, "bootstrap", DOMAIN, plist], check=True)
+    for _ in range(100):
+        if READY.exists():
+            message = READY.read_text()
+            if message.startswith("错误") or not job()[1]:
+                raise RuntimeError(message if message.startswith("错误") else "wake 已退出")
+            return message
+        time.sleep(0.1)
+    raise RuntimeError("wake 启动超时")
 
 
 def main(command):
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (ROOT / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with locked("lock"):
         if command == "stop":
-            clear()
-            print("已结束 wake 保活。RustDesk 和其他保活任务不受影响。")
+            warning = clear()
+            print("已结束 wake 保活。RustDesk 和其他保活任务不受影响。" + warning)
             return 0
         # Do not darken the local screen if remote access failed to start.
         sp.run([SCRIPT.with_name("rundesk")], check=True)
-        clear()
-        sp.run([LAUNCHCTL, "submit", "-l", LABEL, "--", "/usr/bin/python3", "-I",
-                SCRIPT, "_keep", str(time.time() + SECONDS)], check=True)
-        for _ in range(100):
-            if READY.exists():
-                message = READY.read_text()
-                if message.startswith("错误") or not job()[1]:
-                    break
-                print(f"{message}保活 2 小时，执行 stop 可提前结束。")
+        with locked("timer.lock"):
+            if DEADLINE.exists() and READY.exists() and job()[1]:
+                save(DEADLINE, time.time() + SECONDS)
+                print("已续期 2 小时，执行 stop 可提前结束。")
                 return 0
-            time.sleep(0.1)
-        error = READY.read_text() if READY.exists() else "wake 启动超时"
-        clear()
-        raise RuntimeError(error)
+        clear(recover=False)
+        try:
+            message = start()
+        except BaseException:
+            clear()
+            raise
+        print(f"{message}保活 2 小时，执行 stop 可提前结束。")
+        return 0
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     # stop is a relative symlink to wake. Only argv[0] keeps the invoked name.
     command = Path(sys.argv[0]).name
-    if command == "wake" and len(sys.argv) == 3 and sys.argv[1] == "_keep":
+    if command == "wake" and sys.argv[1:] == ["_keep"]:
         try:
-            keep(float(sys.argv[2]))
+            keep()
         except Exception as exc:
             save(READY, f"错误：{exc}")
         sys.exit(0)

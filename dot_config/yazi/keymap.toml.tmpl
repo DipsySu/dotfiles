@@ -4,6 +4,7 @@
 # 带 for = "linux" 的按 WSL 写，带 for = "macos" 的是 Mac 对应项；不带的两边通用。
 # Windows 侧路径来自 chezmoi 变量 wsl.win_home（/mnt/c/Users/<name>），非 WSL 机器上那段不渲染。
 {{- $win := dig "wsl" "win_home" "" . }}
+{{- $isWSL := and (eq .chezmoi.os "linux") (contains "microsoft" (lower .chezmoi.kernel.osrelease)) }}
 
 [mgr]
 
@@ -184,17 +185,17 @@ keymap = [
 	# 快速跳转 g + 键：通用
 	{ on = [ "g", "l" ], run = "cd ~",              desc = "→ 家目录（同 g h）" },
 	{ on = [ "g", "y" ], run = "cd ~/.config/yazi", desc = "→ yazi 配置目录" },
-{{- if $win }}
+{{- if and $isWSL $win }}
 
 	# 快速跳转：WSL
 	{ on = [ "g", "b" ], run = "cd ~/backend",  desc = "→ ~/backend",  for = "linux" },
 	{ on = [ "g", "F" ], run = "cd ~/frontend", desc = "→ ~/frontend", for = "linux" },
 	{ on = [ "g", "o" ], run = "cd ~/other",    desc = "→ ~/other",    for = "linux" },
-	{ on = [ "g", "w" ], run = "cd {{ $win }}",           desc = "→ Windows 用户目录", for = "linux" },
-	{ on = [ "g", "d" ], run = "cd {{ $win }}/Downloads", desc = "→ Windows 下载",     for = "linux" },
-	{ on = [ "g", "D" ], run = "cd {{ $win }}/Desktop",   desc = "→ Windows 桌面",     for = "linux" },
+	{ on = [ "g", "w" ], run = {{ printf "%q" (printf "cd %q" $win) }},                         desc = "→ Windows 用户目录", for = "linux" },
+	{ on = [ "g", "d" ], run = {{ printf "%q" (printf "cd %q" (printf "%s/Downloads" $win)) }}, desc = "→ Windows 下载",     for = "linux" },
+	{ on = [ "g", "D" ], run = {{ printf "%q" (printf "cd %q" (printf "%s/Desktop" $win)) }},   desc = "→ Windows 桌面",     for = "linux" },
 	{ on = [ "g", "m" ], run = "cd /mnt/c",               desc = "→ C 盘",             for = "linux" },
-	{ on = [ "g", "v" ], run = "cd '{{ $win }}/Documents/Obsidian Vault'", desc = "→ Obsidian Vault", for = "linux" },
+	{ on = [ "g", "v" ], run = {{ printf "%q" (printf "cd %q" (printf "%s/Documents/Obsidian Vault" $win)) }}, desc = "→ Obsidian Vault", for = "linux" },
 {{- else }}
 
 	# 快速跳转：非 WSL 的 Linux

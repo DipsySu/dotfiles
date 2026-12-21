@@ -23,23 +23,37 @@ check_dependencies() {
         command -v "$cmd" >/dev/null 2>&1 || { log_error "$cmd 未安装，请先安装"; exit 1; }
     done
 }
+load_homebrew_shellenv() {
+    local brew_path brew_shellenv
+    command -v brew >/dev/null 2>&1 && return 0
+    {{- if eq .chezmoi.os "linux" }}
+    for brew_path in /home/linuxbrew/.linuxbrew/bin/brew /usr/local/bin/brew; do
+    {{- else }}
+    for brew_path in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    {{- end }}
+        [ -f "$brew_path" ] && [ -x "$brew_path" ] || continue
+        # An installed brew with a broken shellenv should not be reinstalled.
+        if ! brew_shellenv="$("$brew_path" shellenv)" || ! eval "$brew_shellenv" || ! command -v brew >/dev/null 2>&1; then
+            log_error "无法加载 $brew_path shellenv"
+            exit 1
+        fi
+        return 0
+    done
+    return 1
+}
 log_info "开始 Dotfiles 初始化流程..."
 [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || export PATH="$HOME/.local/bin:$PATH"
 check_network
 check_dependencies
 
-if ! command -v brew >/dev/null 2>&1; then
+if ! load_homebrew_shellenv; then
     log_info "安装 Homebrew..."
     if brew_installer="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; then
         /bin/bash -c "$brew_installer" || record_failure "Homebrew 安装失败"
     else
         record_failure "无法下载 Homebrew 安装器"
     fi
-    {{- if eq .chezmoi.os "linux" }}
-    for brew_path in /home/linuxbrew/.linuxbrew/bin/brew /usr/local/bin/brew; do [ ! -x "$brew_path" ] || { eval "$("$brew_path" shellenv)"; break; }; done
-    {{- else if eq .chezmoi.os "darwin" }}
-    for brew_path in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ ! -x "$brew_path" ] || { eval "$("$brew_path" shellenv)"; break; }; done
-    {{- end }}
+    load_homebrew_shellenv || record_failure "Homebrew 安装后未找到或无法加载 shellenv"
 fi
 
 if command -v brew >/dev/null 2>&1; then

@@ -1,0 +1,12 @@
+{{- /* Shared by chezmoi init and the per-apply installer. An empty list is intentional. */ -}}
+{{- $supported := list "codex" "claude" "agy" "grok" -}}
+{{- $tools := dig "ai_clis" $supported . -}}
+{{- if not (kindIs "slice" $tools) -}}
+{{- fail "ai_clis must be an array of tool names" -}}
+{{- end -}}
+{{- range $tool := $tools -}}
+{{- if or (not (kindIs "string" $tool)) (not (has $tool $supported)) -}}
+{{- fail (printf "Unknown ai_clis entry %v (supported: codex, claude, agy, grok)" $tool) -}}
+{{- end -}}
+{{- end -}}
+{{- $tools | toJson -}}
